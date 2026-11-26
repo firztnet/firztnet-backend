@@ -294,8 +294,13 @@ def registrar_cobro(local_id):
         return jsonify({"error": "Importe no válido"}), 400
     metodo = (data.get("metodo") or "").strip()[:40]
     from app.horario import hoy_madrid
-    v = Venta(negocio="firztweb", tipo="sistema", cliente_nombre=l.nombre[:150], importe=importe, cobrado=True, fecha=hoy_madrid(),
-              descripcion=f"Cuota de {NOMBRE_SISTEMA.get(l.sistema, l.sistema)} · {l.nombre}" + (f" · {cuotas} cuota(s)" if cuotas > 1 else "") + (f" · {metodo}" if metodo else ""))
+    # Sus datos fiscales, tal como los tiene en su panel (Ajustes → Empresa): la venta queda a nombre de su empresa
+    empresa = (_json(l.uso_json, None) or {}).get("empresa") or {}
+    razon = str(empresa.get("razon_social") or "").strip()
+    nif = str(empresa.get("nif") or "").strip()
+    fiscal = (f" · {razon}" if razon and razon != l.nombre else "") + (f" · NIF {nif}" if nif else "")
+    v = Venta(negocio="firztweb", tipo="sistema", cliente_nombre=(razon or l.nombre)[:150], importe=importe, cobrado=True, fecha=hoy_madrid(),
+              descripcion=f"Cuota de {NOMBRE_SISTEMA.get(l.sistema, l.sistema)} · {l.nombre}{fiscal}" + (f" · {cuotas} cuota(s)" if cuotas > 1 else "") + (f" · {metodo}" if metodo else ""))
     db.session.add(v)
     db.session.commit()
     ok, dato = avisar_pago_al_sistema(l, cuotas, importe, metodo)
