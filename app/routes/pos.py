@@ -80,12 +80,36 @@ def _slug(nombre):
     return slug
 
 
+def _cifra_codigos():
+    """Cifrado del código de activación para poder volver a verlo en el panel.
+    La clave sale de la SECRET_KEY del servidor: la base de datos sola no basta para leerlo."""
+    from cryptography.fernet import Fernet
+    from flask import current_app
+    secreto = (current_app.config.get("SECRET_KEY") or "").encode("utf-8")
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(b"firztnet-pos-codigos:" + secreto).digest()))
+
+
 def _codigo_nuevo(t):
     codigo = "".join(secrets.choice(ALFABETO) for _ in range(8))
     codigo = f"{codigo[:4]}-{codigo[4:]}"
     t.codigo_hash = _huella(codigo.replace("-", ""))
     t.codigo_pista = codigo[-4:]
+    try:
+        t.codigo_cifrado = _cifra_codigos().encrypt(codigo.encode("utf-8")).decode()
+    except Exception:  # noqa: BLE001  (sin cifrar no se guarda: el código sigue valiendo igual)
+        t.codigo_cifrado = None
     return codigo
+
+
+def _codigo_guardado(t):
+    """El código vigente de la tienda, o None si no se puede recuperar (tiendas creadas antes, o SECRET_KEY cambiada)."""
+    if not t.codigo_cifrado:
+        return None
+    try:
+        codigo = _cifra_codigos().decrypt(t.codigo_cifrado.encode()).decode("utf-8")
+    except Exception:  # noqa: BLE001
+        return None
+    return codigo if _huella(codigo.replace("-", "")) == t.codigo_hash else None
 
 
 def _texto(data, campo, maximo):
@@ -593,7 +617,7 @@ def _tienda_dict(t, completa=False):
         "prueba_hasta": t.prueba_hasta.isoformat() if t.prueba_hasta else None,
         "dias_gracia": t.dias_gracia, "dias_sin_conexion": t.dias_sin_conexion, "max_equipos": t.max_equipos,
         "contacto_nombre": t.contacto_nombre, "contacto_telefono": t.contacto_telefono, "contacto_email": t.contacto_email,
-        "notas": t.notas, "codigo_pista": t.codigo_pista, "creado": t.creado.isoformat() + "Z" if t.creado else None,
+        "notas": t.notas, "codigo_pista": t.codigo_pista, "codigo_guardado": bool(t.codigo_cifrado), "creado": t.creado.isoformat() + "Z" if t.creado else None,
         "impago": bool(t.modo == "cuota" and t.estado == "activa" and t.pagado_hasta and t.pagado_hasta < hoy),
         "equipos": [],
     }
@@ -739,6 +763,16 @@ def nuevo_codigo(tid):
     t = PosTienda.query.get_or_404(tid)
     codigo = _codigo_nuevo(t)
     db.session.commit()
+    return jsonify({"codigo": codigo})
+
+
+@pos_bp.get("/tiendas/<int:tid>/codigo")
+def ver_codigo(tid):
+    """Vuelve a mostrar el código vigente (solo con tu login del panel)."""
+    t = PosTienda.query.get_or_404(tid)
+    codigo = _codigo_guardado(t)
+    if not codigo:
+        return jsonify({"error": "Este código se creó antes de poder guardarse. Genera uno nuevo: desde entonces podrás verlo siempre."}), 404
     return jsonify({"codigo": codigo})
 
 

@@ -1183,6 +1183,7 @@ class PosTienda(db.Model):
     estado = db.Column(db.String(12), default="activa")     # prueba | activa | suspendida | baja
     codigo_hash = db.Column(db.String(64), index=True)      # código de activación (solo su huella)
     codigo_pista = db.Column(db.String(4))                  # sus 4 últimos caracteres, para reconocerlo
+    codigo_cifrado = db.Column(db.Text)                     # el código cifrado con la SECRET_KEY, para volver a verlo en el panel
     notas = db.Column(db.Text)
     creado = db.Column(db.DateTime, default=datetime.utcnow)
 

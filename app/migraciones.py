@@ -83,6 +83,9 @@ COLUMNAS_NUEVAS = {
         ("motivo_anulacion", "VARCHAR(200)"),
         ("anula_a_id", "INTEGER"),
     ],
+    "pos_tiendas": [
+        ("codigo_cifrado", "TEXT"),
+    ],
     "pos_equipos": [
         ("actualizacion_estado", "VARCHAR(20)"),
         ("actualizacion_version", "VARCHAR(20)"),
