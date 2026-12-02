@@ -25,6 +25,8 @@ def _origenes_permitidos():
         "https://reparaciones.firztnet.es",
         # Dirección antigua: se sigue aceptando para que las etiquetas QR ya impresas sigan valiendo.
         "https://firztnet-preview.vercel.app",
+        # Tarjeta digital: cuenta visitas y clics y envía el formulario «¿Te llamo yo?»
+        "https://tarjeta.firztnet.es",
         "http://localhost:5173",  # Vite en local
         "http://localhost:3000",
     ]

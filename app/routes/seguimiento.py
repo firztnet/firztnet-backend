@@ -196,6 +196,11 @@ def solicitar_presupuesto_publico():
     if negocio not in {"firztnet", "firztweb"}:
         negocio = "firztnet"  # valor seguro por defecto — así una web vieja en caché que no mande este campo no se pierde
 
+    # Desde la tarjeta digital: queda escrito en la solicitud y en el aviso, para saber de dónde llegó
+    desde_tarjeta = (data.get("desde") or "").strip().lower() == "tarjeta"
+    if desde_tarjeta:
+        mensaje = f"📇 Desde la tarjeta digital. {mensaje}".strip()[:MAX_MENSAJE]
+
     cliente = Cliente.query.filter_by(telefono=telefono).first()
     if not cliente:
         cliente = Cliente(nombre=nombre, telefono=telefono, email=email, es_contacto=True, negocios=negocio)
@@ -207,7 +212,8 @@ def solicitar_presupuesto_publico():
     solicitud = SolicitudServicio(cliente_id=cliente.id, mensaje=mensaje or None, origen="nuevo_contacto", negocio=negocio)
     db.session.add(solicitud)
     db.session.commit()
-    _avisar_solicitud("Nueva solicitud de presupuesto desde la web", nombre, telefono, mensaje, negocio)
+    _avisar_solicitud("Nueva solicitud desde tu tarjeta digital" if desde_tarjeta else "Nueva solicitud de presupuesto desde la web",
+                      nombre, telefono, mensaje, negocio)
     return jsonify(solicitud.to_dict()), 201
 
 

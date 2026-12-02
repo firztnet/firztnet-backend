@@ -5,7 +5,7 @@ from app.models import VisitaWeb, EventoWeb, ConfiguracionNegocio
 
 estadisticas_bp = Blueprint("estadisticas", __name__)
 
-SITIOS_VALIDOS = {"firztnet", "firztweb", "afiliados"}
+SITIOS_VALIDOS = {"firztnet", "firztweb", "afiliados", "tarjeta"}  # tarjeta = tarjeta digital (tarjeta.firztnet.es)
 TIPOS_EVENTO_VALIDOS = {"clic", "seccion_vista"}
 DIAS_SEMANA = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"]
 
