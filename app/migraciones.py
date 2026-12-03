@@ -10,6 +10,9 @@ from sqlalchemy import inspect, text
 
 # columna -> definición SQL a usar si hay que crearla
 COLUMNAS_NUEVAS = {
+    "propuestas": [
+        ("forma_pago", "TEXT"),
+    ],
     "clientes": [
         ("nif", "VARCHAR(20)"),
         ("es_contacto", "BOOLEAN DEFAULT 0"),

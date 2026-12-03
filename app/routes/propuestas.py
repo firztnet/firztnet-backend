@@ -55,6 +55,7 @@ def _leer(data, p):
         p.cliente_negocio = _texto(data.get("cliente_negocio"), 150) or None
         p.introduccion = _texto(data.get("introduccion"), 3000) or None
         p.condiciones = _texto(data.get("condiciones"), 3000) or None
+        p.forma_pago = _texto(data.get("forma_pago"), 1000) or None
         p.validez_dias = int(_numero(data.get("validez_dias", 30), "La validez", 1, 365))
         p.iva_incluido = bool(data.get("iva_incluido", True))
         p.iva_pct = _numero(data.get("iva_pct", 21), "El IVA", 0, 30)
@@ -155,7 +156,7 @@ def duplicar(pid):
     o = Propuesta.query.get_or_404(pid)
     p = Propuesta(numero=_siguiente_numero(), titulo=o.titulo, negocio=o.negocio, cliente_id=o.cliente_id,
                   cliente_nombre=o.cliente_nombre, cliente_telefono=o.cliente_telefono, cliente_email=o.cliente_email,
-                  cliente_negocio=o.cliente_negocio, introduccion=o.introduccion, condiciones=o.condiciones,
+                  cliente_negocio=o.cliente_negocio, introduccion=o.introduccion, condiciones=o.condiciones, forma_pago=o.forma_pago,
                   validez_dias=o.validez_dias, iva_incluido=o.iva_incluido, iva_pct=o.iva_pct)
     p.lineas = [LineaPropuesta(orden=l.orden, concepto=l.concepto, detalle=l.detalle, tipo=l.tipo, cantidad=l.cantidad, precio=l.precio)
                 for l in o.lineas]

@@ -1254,6 +1254,7 @@ class Propuesta(db.Model):
     cliente_negocio = db.Column(db.String(150))                          # «Peluquería Josué»
     introduccion = db.Column(db.Text)
     condiciones = db.Column(db.Text)
+    forma_pago = db.Column(db.Text)                                       # «600 € en 10 cuotas de 60 € sin intereses…»
     validez_dias = db.Column(db.Integer, default=30)
     iva_incluido = db.Column(db.Boolean, default=True)
     iva_pct = db.Column(db.Float, default=21)
@@ -1281,7 +1282,7 @@ class Propuesta(db.Model):
         d = {
             "numero": self.numero, "negocio": self.negocio, "titulo": self.titulo,
             "cliente_nombre": self.cliente_nombre, "cliente_negocio": self.cliente_negocio,
-            "introduccion": self.introduccion, "condiciones": self.condiciones,
+            "introduccion": self.introduccion, "condiciones": self.condiciones, "forma_pago": self.forma_pago,
             "validez_dias": self.validez_dias, "iva_incluido": self.iva_incluido, "iva_pct": self.iva_pct,
             "estado": self.estado, "caducado": self.caducado(),
             "creado": _iso_utc(self.creado), "enviado": _iso_utc(self.enviado),
