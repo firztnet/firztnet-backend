@@ -156,6 +156,7 @@ def create_app():
     from app.routes.flota import flota_bp
     from app.routes.pos import pos_bp
     from app.routes.central import central_bp
+    from app.routes.propuestas import propuestas_bp
     # Ojo: «import app.routes...» aquí taparía la variable «app» (el servidor); por eso se importa así
     from app.routes import central_extra as _central_extra  # noqa: F401  (riesgo, cobros, copias, estado público, respuestas rápidas)
 
@@ -189,6 +190,7 @@ def create_app():
     app.register_blueprint(flota_bp, url_prefix="/api/flota")
     app.register_blueprint(pos_bp, url_prefix="/api/central/pos")
     app.register_blueprint(central_bp, url_prefix="/api/central")
+    app.register_blueprint(propuestas_bp, url_prefix="/api/propuestas")  # presupuestos de proyectos (webs, sistemas…)
 
     @app.get("/api/salud")
     def salud():

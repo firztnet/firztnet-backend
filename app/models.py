@@ -1236,3 +1236,82 @@ class PosPrueba(db.Model):
     negocio = db.Column(db.String(120))
     inicio = db.Column(db.DateTime, default=datetime.utcnow)
     tienda_id = db.Column(db.Integer, db.ForeignKey("pos_tiendas.id"))
+
+
+class Propuesta(db.Model):
+    """Presupuesto de un proyecto (una web, un sistema de gestión, un mantenimiento…) con pagos únicos y
+    cuotas mensuales. Se envía al cliente con un enlace (token) y lo acepta con su firma desde el móvil."""
+    __tablename__ = "propuestas"
+    id = db.Column(db.Integer, primary_key=True)
+    numero = db.Column(db.String(20), unique=True, nullable=False)        # P-2026-001
+    token = db.Column(db.String(40), unique=True, nullable=False, default=lambda: secrets.token_urlsafe(18))
+    negocio = db.Column(db.String(20), nullable=False, default="firztweb")  # firztweb | firztnet
+    titulo = db.Column(db.String(160), nullable=False, default="Presupuesto")
+    cliente_id = db.Column(db.Integer, db.ForeignKey("clientes.id"))
+    cliente_nombre = db.Column(db.String(150), nullable=False)
+    cliente_telefono = db.Column(db.String(30))
+    cliente_email = db.Column(db.String(120))
+    cliente_negocio = db.Column(db.String(150))                          # «Peluquería Josué»
+    introduccion = db.Column(db.Text)
+    condiciones = db.Column(db.Text)
+    validez_dias = db.Column(db.Integer, default=30)
+    iva_incluido = db.Column(db.Boolean, default=True)
+    iva_pct = db.Column(db.Float, default=21)
+    estado = db.Column(db.String(20), default="borrador")               # borrador | enviado | visto | aceptado | rechazado
+    creado = db.Column(db.DateTime, default=datetime.utcnow)
+    enviado = db.Column(db.DateTime)
+    visto = db.Column(db.DateTime)
+    respondido = db.Column(db.DateTime)
+    motivo_rechazo = db.Column(db.Text)
+    firma_nombre = db.Column(db.String(120))
+    firma_png = db.Column(db.Text)
+    firma_ip = db.Column(db.String(60))
+    lineas = db.relationship("LineaPropuesta", backref="propuesta", cascade="all, delete-orphan", order_by="LineaPropuesta.orden")
+
+    def caducado(self):
+        desde = self.enviado or self.creado
+        return bool(desde and self.estado not in ("aceptado", "rechazado") and datetime.utcnow() > desde + timedelta(days=self.validez_dias or 30))
+
+    def totales(self):
+        unico = round(sum(l.total() for l in self.lineas if l.tipo == "unico"), 2)
+        mensual = round(sum(l.total() for l in self.lineas if l.tipo == "mensual"), 2)
+        return {"unico": unico, "mensual": mensual}
+
+    def to_dict(self, con_lineas=True, publico=False):
+        d = {
+            "numero": self.numero, "negocio": self.negocio, "titulo": self.titulo,
+            "cliente_nombre": self.cliente_nombre, "cliente_negocio": self.cliente_negocio,
+            "introduccion": self.introduccion, "condiciones": self.condiciones,
+            "validez_dias": self.validez_dias, "iva_incluido": self.iva_incluido, "iva_pct": self.iva_pct,
+            "estado": self.estado, "caducado": self.caducado(),
+            "creado": _iso_utc(self.creado), "enviado": _iso_utc(self.enviado),
+            "respondido": _iso_utc(self.respondido), "motivo_rechazo": self.motivo_rechazo,
+            "firma_nombre": self.firma_nombre, "totales": self.totales(),
+        }
+        if not publico:
+            d.update({"id": self.id, "token": self.token, "cliente_id": self.cliente_id,
+                      "cliente_telefono": self.cliente_telefono, "cliente_email": self.cliente_email,
+                      "visto": _iso_utc(self.visto), "firma_png": self.firma_png if con_lineas else None})
+        if con_lineas:
+            d["lineas"] = [l.to_dict() for l in self.lineas]
+        return d
+
+
+class LineaPropuesta(db.Model):
+    """Una línea del presupuesto: de pago único («Diseño de la web») o mensual («Web + sistema + soporte»)."""
+    __tablename__ = "lineas_propuesta"
+    id = db.Column(db.Integer, primary_key=True)
+    propuesta_id = db.Column(db.Integer, db.ForeignKey("propuestas.id"), nullable=False)
+    orden = db.Column(db.Integer, default=0)
+    concepto = db.Column(db.String(200), nullable=False)
+    detalle = db.Column(db.Text)
+    tipo = db.Column(db.String(10), default="unico")   # unico | mensual
+    cantidad = db.Column(db.Float, default=1)
+    precio = db.Column(db.Float, default=0)             # por unidad, con o sin IVA según la propuesta
+
+    def total(self):
+        return round((self.cantidad or 0) * (self.precio or 0), 2)
+
+    def to_dict(self):
+        return {"concepto": self.concepto, "detalle": self.detalle, "tipo": self.tipo,
+                "cantidad": self.cantidad, "precio": self.precio, "total": self.total()}
