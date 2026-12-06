@@ -712,3 +712,23 @@ def enviar_informes():
             fallos.append({"id": i.id, "error": detalle})
         db.session.commit()
     return jsonify({"enviados": enviados, "fallos": fallos})
+
+
+# ---------- Campus Derecho: solo totales, una vez al día (ver app/campus.py) ----------
+
+@central_bp.get("/campus")
+def campus_resumen():
+    from app.campus import resumen
+    return jsonify(resumen())
+
+
+@central_bp.post("/campus/actualizar")
+@limiter.limit("6 per hour")
+def campus_actualizar():
+    from app.campus import guardar_hoy, resumen
+    try:
+        guardar_hoy()
+    except ValueError as e:
+        db.session.rollback()
+        return jsonify({"error": str(e)}), 400
+    return jsonify(resumen())

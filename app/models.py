@@ -1316,3 +1316,13 @@ class LineaPropuesta(db.Model):
     def to_dict(self):
         return {"concepto": self.concepto, "detalle": self.detalle, "tipo": self.tipo,
                 "cantidad": self.cantidad, "precio": self.precio, "total": self.total()}
+
+
+class CampusResumen(db.Model):
+    """Campus Derecho: una foto al día con SOLO TOTALES (cuántas cuentas, cuántas entran, de qué tipo).
+    Nunca hay correos, nombres ni cuadernos: Supabase solo devuelve números (ver app/campus.py)."""
+    __tablename__ = "campus_resumenes"
+    id = db.Column(db.Integer, primary_key=True)
+    fecha = db.Column(db.Date, nullable=False, unique=True)
+    datos_json = db.Column(db.Text, nullable=False)
+    creado = db.Column(db.DateTime, default=datetime.utcnow)

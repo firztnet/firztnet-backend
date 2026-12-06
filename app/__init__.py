@@ -335,6 +335,13 @@ def _programar_vigilancia(app):
                     db.session.rollback()
                     print("Aviso de la mañana:", e)
 
+    # Cada mañana a las 7:00 (Madrid): los totales del Campus Derecho (solo números, ver app/campus.py)
+    def _campus():
+        with app.app_context():
+            from app.campus import tarea_diaria
+            tarea_diaria()
+    vigilancia.add_job(_campus, "cron", hour=7, minute=0, timezone="Europe/Madrid", max_instances=1, coalesce=True)
+
     # Cada mañana a las 9:00 (Madrid): cuotas que se renuevan pronto y copias de seguridad atrasadas
     vigilancia.add_job(_avisos_de_la_manana, "cron", hour=9, minute=0, timezone="Europe/Madrid", max_instances=1)
     vigilancia.start()
