@@ -440,8 +440,27 @@ def aviso_diario_copias():
 # Suspender o reactivar a un cliente de tus sistemas desde Central, sin entrar en su panel de
 # superadministrador. La orden va a su sistema (/api/central/estado, con la clave de ese sistema);
 # allí queda apuntada y su panel de superadministrador la ve igual. Sus datos no se tocan nunca.
-SISTEMAS_SUSPENDIBLES = ("hosteleria", "peluquerias", "reformas", "logistica", "reciclaje")
+SISTEMAS_SUSPENDIBLES = ("hosteleria", "peluquerias", "reformas", "logistica", "reciclaje", "pos")
 RUTA_ESTADO = {"logistica": "/central/estado"}  # el resto: /api/central/estado
+
+
+def _estado_tienda_pos(l, accion):
+    """El Punto de venta vive aquí mismo, en Central: se cambia la tienda y su licencia firmada pasa a
+    «bloqueada» (o vuelve a valer). La tienda lo recibe en su próxima conexión (cada 10 minutos):
+    suspendida no puede vender, pero sí consultar y exportar sus datos."""
+    from datetime import date
+    from app.models import PosTienda
+    from app.routes.pos import ESTADO_CENTRAL, sincronizar_ficha
+    t = PosTienda.query.filter_by(slug=l.slug).first()
+    if not t or t.estado == "baja":
+        return False, "Esa tienda no existe o está dada de baja"
+    if accion == "suspender":
+        t.estado = "suspendida"
+    elif t.estado == "suspendida":
+        # Vuelve a como estaba: si era una prueba aún vigente y nunca ha pagado, sigue en prueba
+        t.estado = "prueba" if (t.prueba_hasta and t.prueba_hasta >= date.today() and not t.pagado_hasta) else "activa"
+    sincronizar_ficha(t)
+    return True, ESTADO_CENTRAL.get(t.estado, t.estado)
 
 
 def ordenar_estado_al_sistema(l, accion, motivo):
@@ -450,6 +469,8 @@ def ordenar_estado_al_sistema(l, accion, motivo):
     from app.routes.central import _claves
     if l.sistema not in SISTEMAS_SUSPENDIBLES:
         return False, "Ese sistema todavía no se puede suspender desde Central: hazlo en su propio panel"
+    if l.sistema == "pos":
+        return _estado_tienda_pos(l, accion)
     url, clave = _url_sistema(l.sistema), _claves().get(l.sistema)
     if not url or not clave:
         return False, "Falta la clave de ese sistema en Central"
