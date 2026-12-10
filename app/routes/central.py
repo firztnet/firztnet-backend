@@ -22,7 +22,7 @@ central_bp = Blueprint("central", __name__)
 
 TIPOS = {"impresora", "datafono", "aparato", "acceso", "internet", "otro"}
 ESTADOS = {"nueva", "en_curso", "resuelta"}
-NOMBRE_SISTEMA = {"hosteleria": "Hostelería", "peluquerias": "Peluquerías", "reformas": "Reformas", "logistica": "Logística", "reciclaje": "Reciclaje", "reparaciones": "Reparaciones", "pos": "Punto de venta"}
+NOMBRE_SISTEMA = {"hosteleria": "Hostelería", "peluquerias": "Peluquerías", "reformas": "Reformas", "logistica": "Logística", "reciclaje": "Reciclaje", "reparaciones": "Reparaciones", "pos": "Punto de venta", "finanzas": "Finanzas"}
 NOMBRE_TIPO = {"impresora": "No imprime", "datafono": "Datáfono", "aparato": "Aparato o pantalla", "acceso": "No puede entrar", "internet": "Internet", "otro": "Otra cosa"}
 
 
@@ -491,7 +491,7 @@ def informe_visitas(local_id):
 
 PERIODO_MESES = {"mensual": 1, "trimestral": 3, "semestral": 6, "anual": 12}
 # Sistemas con clientes que informan a Central (Reparaciones es tu taller y el Campus no manda datos de alumnos)
-SISTEMAS_CON_CLIENTES = ("hosteleria", "peluquerias", "reformas", "logistica", "reciclaje", "pos")
+SISTEMAS_CON_CLIENTES = ("hosteleria", "peluquerias", "reformas", "logistica", "reciclaje", "pos", "finanzas")
 
 
 def ingreso_mensual(l):

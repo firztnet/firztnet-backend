@@ -265,7 +265,7 @@ def _ronda():
     _avisar_webs_clientes(caidas, vueltas)
 
 
-NOMBRE_PLATAFORMA = {"hosteleria": "Hostelería", "peluquerias": "Peluquerías", "reciclaje": "Reciclaje", "reformas": "Reformas", "logistica": "Logística"}
+NOMBRE_PLATAFORMA = {"hosteleria": "Hostelería", "peluquerias": "Peluquerías", "reciclaje": "Reciclaje", "reformas": "Reformas", "logistica": "Logística", "finanzas": "Finanzas"}
 
 
 def _avisar_webs_clientes(caidas, vueltas):

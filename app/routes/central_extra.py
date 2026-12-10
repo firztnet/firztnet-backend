@@ -246,7 +246,7 @@ def ver_cobros():
 URLS_SISTEMAS = {
     "hosteleria": "https://hosteleria.firztnet.es", "peluquerias": "https://peluquerias.firztnet.es",
     "logistica": "https://logistica.firztnet.es", "reciclaje": "https://admin.reciclar.firztnet.es",
-    "reformas": "https://reformas.firztnet.es",
+    "reformas": "https://reformas.firztnet.es", "finanzas": "https://finanzas.firztnet.es",
 }
 RUTA_PAGO = {"logistica": "/central/pago"}  # el resto: /api/central/pago
 
@@ -440,7 +440,7 @@ def aviso_diario_copias():
 # Suspender o reactivar a un cliente de tus sistemas desde Central, sin entrar en su panel de
 # superadministrador. La orden va a su sistema (/api/central/estado, con la clave de ese sistema);
 # allí queda apuntada y su panel de superadministrador la ve igual. Sus datos no se tocan nunca.
-SISTEMAS_SUSPENDIBLES = ("hosteleria", "peluquerias", "reformas", "logistica", "reciclaje", "pos")
+SISTEMAS_SUSPENDIBLES = ("hosteleria", "peluquerias", "reformas", "logistica", "reciclaje", "pos", "finanzas")
 RUTA_ESTADO = {"logistica": "/central/estado"}  # el resto: /api/central/estado
 
 
