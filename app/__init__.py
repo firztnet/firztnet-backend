@@ -23,6 +23,8 @@ def _origenes_permitidos():
     origenes = [
         os.environ.get("FRONTEND_URL", "https://reparaciones.firztnet.es").strip().rstrip("/"),
         "https://reparaciones.firztnet.es",
+        # Firztnet Central con su dirección propia (10/12/2026): la misma web que reparaciones.firztnet.es
+        "https://central.firztnet.es",
         # Dirección antigua: se sigue aceptando para que las etiquetas QR ya impresas sigan valiendo.
         "https://firztnet-preview.vercel.app",
         # Tarjeta digital: cuenta visitas y clics y envía el formulario «¿Te llamo yo?»

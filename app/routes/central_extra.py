@@ -434,3 +434,71 @@ def aviso_diario_copias():
             enviar_telegram("💾 Copias de seguridad atrasadas (más de un día sin copia):\n" + "\n".join(lineas))
         except Exception:  # noqa: BLE001
             pass
+
+
+# ---------------- Suspensiones (10/12/2026) ----------------
+# Suspender o reactivar a un cliente de tus sistemas desde Central, sin entrar en su panel de
+# superadministrador. La orden va a su sistema (/api/central/estado, con la clave de ese sistema);
+# allí queda apuntada y su panel de superadministrador la ve igual. Sus datos no se tocan nunca.
+SISTEMAS_SUSPENDIBLES = ("hosteleria", "peluquerias")
+
+
+def ordenar_estado_al_sistema(l, accion, motivo):
+    """Devuelve (True, estado_nuevo) o (False, motivo_del_fallo). Nunca lanza."""
+    import requests
+    from app.routes.central import _claves
+    if l.sistema not in SISTEMAS_SUSPENDIBLES:
+        return False, "Ese sistema todavía no se puede suspender desde Central: hazlo en su propio panel"
+    url, clave = _url_sistema(l.sistema), _claves().get(l.sistema)
+    if not url or not clave:
+        return False, "Falta la clave de ese sistema en Central"
+    try:
+        r = requests.post(url + "/api/central/estado", timeout=12, json={"slug": l.slug, "accion": accion, "motivo": motivo},
+                          headers={"X-Firztnet-Clave": clave, "User-Agent": "FirztnetCentral"})
+        datos = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+    except Exception:  # noqa: BLE001
+        return False, "No se pudo contactar con su sistema"
+    if r.status_code == 404 and not datos:
+        return False, "Su sistema aún no tiene la versión que acepta suspensiones desde Central"
+    if r.status_code != 200 or not datos.get("estado"):
+        return False, (datos.get("error") or f"Su sistema respondió con un error ({r.status_code})")
+    return True, datos["estado"]
+
+
+@central_bp.get("/suspensiones")
+def ver_suspensiones():
+    from app.models import EventoCliente
+    locales = LocalCliente.query.filter(LocalCliente.estado != "baja").order_by(LocalCliente.nombre).all()
+    lista = [{
+        "id": l.id, "nombre": l.nombre, "sistema": l.sistema, "estado": l.estado, "dias": l.dias, "renueva": l.renueva,
+        "renovacion_vencida": bool(l.renovacion_vencida), "motivo_suspension": l.motivo_suspension,
+        "importe_cents": ingreso_mensual(l), "se_puede": l.sistema in SISTEMAS_SUSPENDIBLES,
+    } for l in locales]
+    nombres = {l.id: (l.nombre, l.sistema) for l in LocalCliente.query.all()}
+    eventos = (EventoCliente.query.filter((EventoCliente.tipo == "suspendido") | (EventoCliente.antes == "suspendido"))
+               .order_by(EventoCliente.fecha.desc()).limit(20).all())
+    historial = [{"fecha": e.fecha.isoformat() + "Z", "tipo": e.tipo, "antes": e.antes,
+                  "nombre": nombres.get(e.local_id, ("?", ""))[0], "sistema": nombres.get(e.local_id, ("", ""))[1]} for e in eventos]
+    return jsonify({"clientes": lista, "historial": historial, "sistemas": list(SISTEMAS_SUSPENDIBLES)})
+
+
+@central_bp.post("/suspensiones/<int:local_id>")
+@limiter.limit("30 per minute")
+def cambiar_suspension(local_id):
+    from app.models import EventoCliente
+    l = LocalCliente.query.get_or_404(local_id)
+    data = request.get_json(silent=True) or {}
+    accion = data.get("accion")
+    if accion not in ("suspender", "reactivar"):
+        return jsonify({"error": "La acción tiene que ser «suspender» o «reactivar»"}), 400
+    motivo = " ".join(str(data.get("motivo") or "").split())[:200]
+    ok, dato = ordenar_estado_al_sistema(l, accion, motivo)
+    if not ok:
+        return jsonify({"error": dato}), 502
+    antes = l.estado
+    l.estado = dato
+    l.motivo_suspension = (motivo or "Suspendido desde Firztnet Central") if dato == "suspendido" else None
+    if antes != dato:
+        db.session.add(EventoCliente(local_id=l.id, tipo=dato, antes=antes))
+    db.session.commit()
+    return jsonify({"ok": True, "estado": dato})
