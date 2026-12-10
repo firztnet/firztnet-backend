@@ -21,7 +21,7 @@ def _origenes_permitidos():
     firztnet.es) con la variable de entorno ORIGENES_EXTRA, separados
     por comas."""
     origenes = [
-        os.environ.get("FRONTEND_URL", "https://reparaciones.firztnet.es").strip().rstrip("/"),
+        os.environ.get("FRONTEND_URL", "https://central.firztnet.es").strip().rstrip("/"),
         "https://reparaciones.firztnet.es",
         # Firztnet Central con su dirección propia (10/12/2026): la misma web que reparaciones.firztnet.es
         "https://central.firztnet.es",

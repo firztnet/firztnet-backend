@@ -440,7 +440,8 @@ def aviso_diario_copias():
 # Suspender o reactivar a un cliente de tus sistemas desde Central, sin entrar en su panel de
 # superadministrador. La orden va a su sistema (/api/central/estado, con la clave de ese sistema);
 # allí queda apuntada y su panel de superadministrador la ve igual. Sus datos no se tocan nunca.
-SISTEMAS_SUSPENDIBLES = ("hosteleria", "peluquerias")
+SISTEMAS_SUSPENDIBLES = ("hosteleria", "peluquerias", "reformas", "logistica")
+RUTA_ESTADO = {"logistica": "/central/estado"}  # el resto: /api/central/estado
 
 
 def ordenar_estado_al_sistema(l, accion, motivo):
@@ -453,7 +454,7 @@ def ordenar_estado_al_sistema(l, accion, motivo):
     if not url or not clave:
         return False, "Falta la clave de ese sistema en Central"
     try:
-        r = requests.post(url + "/api/central/estado", timeout=12, json={"slug": l.slug, "accion": accion, "motivo": motivo},
+        r = requests.post(url + RUTA_ESTADO.get(l.sistema, "/api/central/estado"), timeout=12, json={"slug": l.slug, "accion": accion, "motivo": motivo},
                           headers={"X-Firztnet-Clave": clave, "User-Agent": "FirztnetCentral"})
         datos = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
     except Exception:  # noqa: BLE001

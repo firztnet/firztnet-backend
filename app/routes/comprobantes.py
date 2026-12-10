@@ -9,7 +9,7 @@ comprobantes_bp = Blueprint("comprobantes", __name__)
 
 
 def _enlace_actual(comprobante, reparacion):
-    """El enlace se calcula siempre con la dirección actual del panel (reparaciones.firztnet.es),
+    """El enlace se calcula siempre con la dirección actual del panel (central.firztnet.es),
     también en los comprobantes antiguos que se guardaron con la dirección de antes."""
     enlace = enlace_seguimiento_de(reparacion)
     if comprobante.enlace_seguimiento != enlace:

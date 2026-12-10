@@ -110,7 +110,7 @@ def _telefono_whatsapp(telefono):
 
 # Dirección del panel (la de los enlaces de seguimiento, presupuestos y QR).
 # Se puede cambiar con la variable FRONTEND_URL en Railway. Sin la "/" final.
-FRONTEND_URL = os.environ.get("FRONTEND_URL", "https://reparaciones.firztnet.es").strip().rstrip("/")
+FRONTEND_URL = os.environ.get("FRONTEND_URL", "https://central.firztnet.es").strip().rstrip("/")
 
 
 def enlace_seguimiento_de(reparacion):

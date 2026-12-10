@@ -42,7 +42,7 @@ SISTEMAS_POR_DEFECTO = [
     ("Logística", "https://logistica.firztnet.es/", "sistema"),
     ("Reciclaje", "https://admin.reciclar.firztnet.es/plataforma/", "sistema"),
     ("Campus", "https://campus.firztnet.es/", "web"),
-    ("Reparaciones (panel)", "https://reparaciones.firztnet.es/", "sistema"),
+    ("Central (panel)", "https://central.firztnet.es/", "sistema"),
     ("Firztnet", "https://firztnet.es/", "web"),
     ("Firztweb", "https://webs.firztnet.es/", "web"),
     ("TechCompara", "https://techcompara.es/", "web"),
@@ -69,6 +69,13 @@ def asegurar_por_defecto():
     campus = SistemaVigilado.query.filter_by(nombre="Campus", tipo="sistema", origen="manual").first()
     if campus:  # Campus se vigila como una web, no como un sistema
         campus.tipo = "web"
+        db.session.commit()
+    # 11/12/2026: el panel pasa a central.firztnet.es (reparaciones.firztnet.es lleva allí)
+    panel = SistemaVigilado.query.filter(SistemaVigilado.url.in_(("https://reparaciones.firztnet.es/", "https://reparaciones.firztnet.es"))).first()
+    if panel:
+        panel.url = "https://central.firztnet.es/"
+        if panel.nombre == "Reparaciones (panel)":
+            panel.nombre = "Central (panel)"
         db.session.commit()
     if SistemaVigilado.query.count() == 0:
         for i, (nombre, url, tipo) in enumerate(SISTEMAS_POR_DEFECTO):
