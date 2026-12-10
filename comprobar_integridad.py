@@ -52,7 +52,7 @@ OBLIGATORIO = {
         ("/entrada/ayuda", "Central: recibir «Pedir ayuda»"),
         ("/entrada/locales", "Central: recibir las fichas de los clientes"),
     ],
-    "app/routes/central_extra.py": [("def guardar_copia_sistema", "Central: copias de los sistemas"), ("def cambiar_suspension", "Central: suspensiones desde Central")],
+    "app/routes/central_extra.py": [("def guardar_copia_sistema", "Central: copias de los sistemas"), ("def cambiar_suspension", "Central: suspensiones desde Central"), ("\"finanzas\": \"https://finanzas.firztnet.es\"", "Central: dirección de Finanzas")],
     "app/salud.py": [("def comprobar_todo", "Central: la vigilancia de los sistemas")],
     "app/routes/flota.py": [("flota_bp", "Flota")],
     "app/routes/pos.py": [("/entrada/parte", "Punto de venta: parte de cada tienda"), ("def licencia_de", "Punto de venta: licencias firmadas"), ("/rescate", "Punto de venta: código para contraseña olvidada")],
