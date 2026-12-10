@@ -440,7 +440,7 @@ def aviso_diario_copias():
 # Suspender o reactivar a un cliente de tus sistemas desde Central, sin entrar en su panel de
 # superadministrador. La orden va a su sistema (/api/central/estado, con la clave de ese sistema);
 # allí queda apuntada y su panel de superadministrador la ve igual. Sus datos no se tocan nunca.
-SISTEMAS_SUSPENDIBLES = ("hosteleria", "peluquerias", "reformas", "logistica")
+SISTEMAS_SUSPENDIBLES = ("hosteleria", "peluquerias", "reformas", "logistica", "reciclaje")
 RUTA_ESTADO = {"logistica": "/central/estado"}  # el resto: /api/central/estado
 
 
