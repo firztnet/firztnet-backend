@@ -80,6 +80,7 @@ COLUMNAS_NUEVAS = {
         ("riesgo_pospuesto_hasta", "DATETIME"),
         ("aviso_cobro", "VARCHAR(10)"),
         ("ultima_copia", "VARCHAR(40)"),
+        ("modulos_json", "TEXT"),
     ],
     "movimientos_financieros": [
         ("anulado", "BOOLEAN DEFAULT 0"),

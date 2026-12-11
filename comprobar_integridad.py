@@ -22,6 +22,7 @@ OBLIGATORIO = {
     "app/models.py": [
         ("class PeticionAyuda", "Central: peticiones de ayuda de los sistemas"),
         ("class SistemaVigilado", "Central: sistemas y webs vigilados"),
+        ("modulos_json", "Central: módulos extra de cada cliente"),
         ("class IncidenciaSistema", "Central: caídas de los sistemas"),
         ("class LocalCliente", "Central: fichas de los clientes de tus sistemas"),
         ("class InformeMensual", "Central: informes mensuales de visitas"),
@@ -51,6 +52,7 @@ OBLIGATORIO = {
     "app/routes/central.py": [
         ("/entrada/ayuda", "Central: recibir «Pedir ayuda»"),
         ("/entrada/locales", "Central: recibir las fichas de los clientes"),
+        ("def cambiar_modulo_cliente", "Central: activar o desactivar módulos extra (reseñas)"),
     ],
     "app/routes/central_extra.py": [("def guardar_copia_sistema", "Central: copias de los sistemas"), ("def cambiar_suspension", "Central: suspensiones desde Central"), ("\"finanzas\": \"https://finanzas.firztnet.es\"", "Central: dirección de Finanzas"), ("def clientes_taller", "Central: clientes del taller en el tablero")],
     "app/salud.py": [("def comprobar_todo", "Central: la vigilancia de los sistemas")],

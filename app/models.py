@@ -997,6 +997,7 @@ class LocalCliente(db.Model):
     riesgo_pospuesto_hasta = db.Column(db.DateTime)  # «ya le he llamado»: no sale en «clientes en riesgo» hasta esta fecha
     aviso_cobro = db.Column(db.String(10))  # renovación de la que ya te avisó el recordatorio de cobro
     ultima_copia = db.Column(db.String(40))  # última copia de seguridad de sus datos (si su sistema lo dice)
+    modulos_json = db.Column(db.Text)  # módulos extra que le activas tú (p. ej. reseñas): solo sí/no, nunca sus datos
 
     __table_args__ = (db.UniqueConstraint("sistema", "slug", name="uq_local_sistema_slug"),)
 

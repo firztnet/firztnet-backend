@@ -244,6 +244,41 @@ def _json(texto, defecto):
         return defecto
 
 
+# Módulos extra que activas o desactivas a cada cliente desde su ficha. Central solo guarda el sí/no:
+# los datos del módulo (p. ej. las reseñas de sus clientes) se quedan en el sistema de ese negocio.
+MODULOS_EXTRA = {
+    "resenas": {"nombre": "Reseñas", "detalle": "Pedir opiniones por WhatsApp y panel de valoraciones",
+                "sistemas": ("peluquerias", "hosteleria", "reformas", "logistica")},
+}
+
+
+def _modulos_guardados(l):
+    datos = _json(getattr(l, "modulos_json", None), {})
+    return datos if isinstance(datos, dict) else {}
+
+
+def modulos_activos(l):
+    """{clave: True/False} de los módulos que existen para su sistema (lo que se le manda a su sistema)."""
+    guardados = _modulos_guardados(l)
+    return {k: bool((guardados.get(k) or {}).get("activo")) for k, m in MODULOS_EXTRA.items() if l.sistema in m["sistemas"]}
+
+
+def _modulos_ficha(l):
+    guardados = _modulos_guardados(l)
+    lista = []
+    for k, m in MODULOS_EXTRA.items():
+        if l.sistema not in m["sistemas"]:
+            continue
+        g = guardados.get(k) or {}
+        cambio = g.get("cambio")
+        # Su sistema recoge el cambio en la respuesta a su envío de cada 10 minutos
+        recogido = bool(cambio and l.sincronizado and l.sincronizado.isoformat() > cambio)
+        lista.append({"clave": k, "nombre": m["nombre"], "detalle": m["detalle"], "activo": bool(g.get("activo")),
+                      "desde": g.get("desde"), "cambio": (cambio + "Z") if cambio else None, "recogido": recogido,
+                      "historial": (g.get("historial") or [])[-20:]})
+    return lista
+
+
 def _ficha(l, peticiones=None, completa=False):
     from datetime import datetime, timedelta
     aparatos = _json(l.aparatos_json, [])
@@ -261,6 +296,7 @@ def _ficha(l, peticiones=None, completa=False):
         "ayudas_abiertas": len(abiertas), "ayudas_total": len(peticiones or []),
         "notas": l.notas, "sincronizado": (l.sincronizado.isoformat() + "Z") if l.sincronizado else None,
         "cuota_manual_cents": l.cuota_manual_cents, "ingreso_mes_cents": ingreso_mensual(l),
+        "modulos": _modulos_ficha(l),
     }
     visitas = _json(getattr(l, "visitas_json", None), [])
     if visitas:
@@ -373,7 +409,9 @@ def recibir_locales():
     from app.salud import sincronizar_webs_clientes
     sincronizar_webs_clientes(sistema, LocalCliente.query.filter_by(sistema=sistema).all())
     db.session.commit()
-    return jsonify({"ok": True, "recibidos": len(vistos)})
+    # En la respuesta va qué módulos extra tiene activados cada cliente (su sistema muestra u oculta esas partes)
+    modulos = {l.slug: modulos_activos(l) for l in LocalCliente.query.filter_by(sistema=sistema).all() if l.slug in vistos}
+    return jsonify({"ok": True, "recibidos": len(vistos), "modulos": modulos})
 
 
 @central_bp.get("/clientes")
@@ -387,6 +425,36 @@ def listar_clientes_sistemas():
 def ficha_cliente_sistema(local_id):
     from app.models import LocalCliente
     l = LocalCliente.query.get_or_404(local_id)
+    return jsonify(_ficha(l, _peticiones_de(l), completa=True))
+
+
+@central_bp.put("/clientes/<int:local_id>/modulos/<clave>")
+def cambiar_modulo_cliente(local_id, clave):
+    """Activa o desactiva un módulo extra a un cliente. Desactivar no borra nada en su sistema."""
+    import json
+    from app.models import LocalCliente
+    l = LocalCliente.query.get_or_404(local_id)
+    m = MODULOS_EXTRA.get(clave)
+    if not m or l.sistema not in m["sistemas"]:
+        return jsonify({"error": "Ese módulo no existe para este sistema"}), 400
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data.get("activo"), bool):
+        return jsonify({"error": "Indica si se activa o se desactiva"}), 400
+    guardados = _modulos_guardados(l)
+    g = guardados.get(clave) or {}
+    if bool(g.get("activo")) != data["activo"]:
+        ahora = datetime.utcnow()
+        motivo = (str(data.get("motivo") or "").strip())[:120]
+        g["activo"] = data["activo"]
+        g["cambio"] = ahora.isoformat()
+        if data["activo"]:
+            g["desde"] = ahora.isoformat() + "Z"
+        historial = g.get("historial") or []
+        historial.append({"fecha": ahora.isoformat() + "Z", "activo": data["activo"], **({"motivo": motivo} if motivo else {})})
+        g["historial"] = historial[-50:]
+        guardados[clave] = g
+        l.modulos_json = json.dumps(guardados, ensure_ascii=False)
+        db.session.commit()
     return jsonify(_ficha(l, _peticiones_de(l), completa=True))
 
 
