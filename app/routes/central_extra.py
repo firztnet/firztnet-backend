@@ -524,3 +524,64 @@ def cambiar_suspension(local_id):
         db.session.add(EventoCliente(local_id=l.id, tipo=dato, antes=antes))
     db.session.commit()
     return jsonify({"ok": True, "estado": dato})
+
+
+# ====================== Tablero de clientes: los del taller ======================
+# La pantalla «Clientes» de Central pone en columnas por estado a los clientes de tus sistemas
+# y, en su pestaña, a los del taller (Reparaciones). Aquí se calcula el estado de cada uno.
+ESTADOS_TALLER_CERRADOS = ("entregado", "completado", "no_reparable", "listo")
+
+
+def _estado_cliente_taller(c, reps, cobrado, contratos_activos, hoy):
+    """Devuelve (estado, detalle, importe_pendiente) con este orden de prioridad:
+    por cobrar → listo para recoger → en curso → mantenimiento → garantía → al corriente / inactivo."""
+    sin_cobrar = [r for r in reps if r.estado_actual in ("entregado", "completado") and cobrado.get(r.id, 0) <= 0]
+    if sin_cobrar:
+        pendiente = sum(float(r.presupuesto_importe or 0) for r in sin_cobrar if r.presupuesto_estado != "rechazado")
+        return "cobrar", f"{len(sin_cobrar)} entregada{'s' if len(sin_cobrar) > 1 else ''} sin cobrar · {sin_cobrar[0].equipo}", round(pendiente, 2)
+    listos = [r for r in reps if r.estado_actual == "listo"]
+    if listos:
+        dias = max(((hoy - r.fecha_listo).days for r in listos if r.fecha_listo), default=0)
+        return "listo", f"{listos[0].equipo} · listo hace {dias} d" if dias else f"{listos[0].equipo} · listo hoy", 0
+    abiertas = [r for r in reps if r.estado_actual not in ESTADOS_TALLER_CERRADOS]
+    if abiertas:
+        return "curso", f"{abiertas[0].equipo}" + (f" y {len(abiertas) - 1} más" if len(abiertas) > 1 else ""), 0
+    if c.id in contratos_activos:
+        return "mant", contratos_activos[c.id], 0
+    garantia = [r for r in reps if r.fecha_fin_garantia and r.fecha_fin_garantia >= hoy]
+    if garantia:
+        dias = min((r.fecha_fin_garantia - hoy).days for r in garantia)
+        return "garantia", f"{garantia[0].equipo} · {dias} días de garantía", 0
+    fechas = [f for r in reps for f in (r.fecha_entrega, r.fecha_recepcion) if f]
+    ultima = max(fechas) if fechas else c.creado_en
+    if not ultima or (hoy - ultima).days > 180:
+        return "inactivo", f"Sin venir desde {ultima.strftime('%d/%m/%Y')}" if ultima else "Sin reparaciones", 0
+    return "corriente", f"Última visita hace {(hoy - ultima).days} d", 0
+
+
+@central_bp.get("/clientes-taller")
+def clientes_taller():
+    from sqlalchemy import func
+    from app.models import Cliente, ContratoMantenimiento, MovimientoFinanciero, Reparacion
+    hoy = datetime.utcnow()
+    clientes = Cliente.query.filter(Cliente.es_contacto.isnot(True)).order_by(Cliente.nombre).all()
+    reps_de = {}
+    for r in Reparacion.query.filter(Reparacion.contrato_id.is_(None)).all():
+        reps_de.setdefault(r.cliente_id, []).append(r)
+    cobrado = dict(db.session.query(MovimientoFinanciero.reparacion_id, func.sum(MovimientoFinanciero.monto))
+                   .filter(MovimientoFinanciero.tipo == "ingreso", MovimientoFinanciero.reparacion_id.isnot(None))
+                   .group_by(MovimientoFinanciero.reparacion_id).all())
+    cobrado = {k: float(v or 0) for k, v in cobrado.items()}
+    contratos = {}
+    for k in ContratoMantenimiento.query.filter_by(estado="activo").all():
+        contratos.setdefault(k.cliente_id, f"{k.servicio} · {float(k.cuota or 0):.0f} €/mes")
+    salida = []
+    for c in clientes:
+        reps = sorted(reps_de.get(c.id, []), key=lambda r: r.fecha_recepcion or hoy, reverse=True)
+        estado, detalle, pendiente = _estado_cliente_taller(c, reps, cobrado, contratos, hoy)
+        salida.append({
+            "id": c.id, "codigo": c.codigo, "nombre": c.nombre, "telefono": c.telefono, "email": c.email,
+            "estado": estado, "detalle": detalle, "pendiente": pendiente,
+            "reparaciones": len(reps), "gastado": round(sum(cobrado.get(r.id, 0) for r in reps), 2),
+        })
+    return jsonify(salida)
