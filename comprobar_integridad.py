@@ -50,6 +50,7 @@ OBLIGATORIO = {
         ("/api/central/pos/entrada/", "Punto de venta: las tiendas entran con su credencial, sin login"),
     ],
     "app/routes/central.py": [
+        ('"tarjeta": {"nombre": "Tarjeta digital"', "Central: módulo extra Tarjeta digital (peluquerías)"),
         ("/entrada/ayuda", "Central: recibir «Pedir ayuda»"),
         ("/entrada/locales", "Central: recibir las fichas de los clientes"),
         ("def cambiar_modulo_cliente", "Central: activar o desactivar módulos extra (reseñas)"),
