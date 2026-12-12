@@ -249,8 +249,8 @@ def _json(texto, defecto):
 MODULOS_EXTRA = {
     "resenas": {"nombre": "Reseñas", "detalle": "Pedir opiniones por WhatsApp y panel de valoraciones",
                 "sistemas": ("peluquerias", "hosteleria", "reformas", "logistica")},
-    "tarjeta": {"nombre": "Tarjeta digital", "detalle": "Tarjeta de visita en el móvil con su logo, botones de reservar, WhatsApp y su QR",
-                "sistemas": ("peluquerias",)},
+    "tarjeta": {"nombre": "Tarjeta digital", "detalle": "Tarjeta de visita en el móvil con su logo, botones de reservar o pedir presupuesto, WhatsApp y su QR",
+                "sistemas": ("peluquerias", "reformas", "logistica")},
 }
 
 
