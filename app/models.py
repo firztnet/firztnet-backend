@@ -250,6 +250,8 @@ class Venta(db.Model):
     importe = db.Column(db.Float, nullable=False, default=0)  # lo que realmente ingresas — en afiliados, la comisión ya calculada
     cobrado = db.Column(db.Boolean, default=False)
     enlace_nota = db.Column(db.String(500))  # ej. el enlace de afiliado, o cualquier nota suelta
+    sistema = db.Column(db.String(20))  # cuotas: de qué sistema es (para «Ingresos» en Central)
+    local_id = db.Column(db.Integer)  # cuotas: de qué cliente de los sistemas es
     fecha = db.Column(db.Date, nullable=False, default=lambda: datetime.utcnow().date())
     fecha_creacion = db.Column(db.DateTime, default=datetime.utcnow)
 

@@ -800,7 +800,9 @@ def registrar_pago(tid):
         concepto = f"{'Cuota' if t.modo == 'cuota' else 'Licencia'} Punto de venta · {t.nombre}"
         if t.modo == "cuota":
             concepto += f" · {meses} mes(es) hasta {t.pagado_hasta.strftime('%d/%m/%Y')}"
+        ficha = LocalCliente.query.filter_by(sistema="pos", slug=t.slug).first()
         db.session.add(Venta(negocio="firztweb", tipo="sistema", cliente_nombre=t.nombre[:150], importe=importe, cobrado=True,
+                             sistema="pos", local_id=ficha.id if ficha else None,
                              fecha=hoy_madrid(), descripcion=concepto + (f" · {metodo}" if metodo else "")))
     sincronizar_ficha(t)
     db.session.commit()

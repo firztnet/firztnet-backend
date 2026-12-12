@@ -355,6 +355,7 @@ def registrar_cobro(local_id):
     nif = str(empresa.get("nif") or "").strip()
     fiscal = (f" · {razon}" if razon and razon != l.nombre else "") + (f" · NIF {nif}" if nif else "")
     v = Venta(negocio="firztweb", tipo="sistema", cliente_nombre=(razon or l.nombre)[:150], importe=importe, cobrado=True, fecha=hoy_madrid(),
+              sistema=l.sistema, local_id=l.id,
               descripcion=f"Cuota de {NOMBRE_SISTEMA.get(l.sistema, l.sistema)} · {l.nombre}{fiscal}" + (f" · {cuotas} cuota(s)" if cuotas > 1 else "") + (f" · {metodo}" if metodo else ""))
     db.session.add(v)
     db.session.commit()

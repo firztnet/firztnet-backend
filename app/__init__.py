@@ -161,6 +161,7 @@ def create_app():
     from app.routes.propuestas import propuestas_bp
     # Ojo: «import app.routes...» aquí taparía la variable «app» (el servidor); por eso se importa así
     from app.routes import central_extra as _central_extra  # noqa: F401  (riesgo, cobros, copias, estado público, respuestas rápidas)
+    from app.routes import central_ingresos as _central_ingresos  # noqa: F401  (Ingresos: lo cobrado por sección y por cliente)
 
     app.register_blueprint(auth_bp, url_prefix="/api/auth")
     app.register_blueprint(clientes_bp, url_prefix="/api/clientes")

@@ -28,6 +28,8 @@ COLUMNAS_NUEVAS = {
         ("producto", "VARCHAR(200)"),
         ("importe_total_venta", "FLOAT"),
         ("porcentaje_comision", "FLOAT"),
+        ("sistema", "VARCHAR(20)"),
+        ("local_id", "INTEGER"),
     ],
     "repuestos": [
         ("activo", "BOOLEAN DEFAULT 1"),
