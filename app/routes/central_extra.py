@@ -242,6 +242,61 @@ def ver_cobros():
     return jsonify(proximos_cobros())
 
 
+def _grupo_cobro(l):
+    """En qué apartado de Cobros sale cada cliente (los de baja no salen)."""
+    if l.estado == "baja":
+        return None
+    if l.estado == "suspendido":
+        return "deben"
+    if l.estado in ("prueba", "prueba_vencida"):
+        return "prueba"
+    if l.estado != "activo":
+        return "sin_fecha"
+    if l.renovacion_vencida or (l.dias is not None and l.dias < 0):
+        return "deben"
+    if not l.renueva or l.dias is None:
+        return "sin_fecha"
+    return "proximos" if l.dias <= 30 else "al_dia"
+
+
+@central_bp.get("/cobros/todos")
+def cobros_todos():
+    """Todos los clientes que pagan o van a pagar, por apartados: los que deben, los próximos 30 días,
+    los que están al día, los que están en prueba y los que no tienen fecha de renovación."""
+    clientes = []
+    for l in LocalCliente.query.all():
+        grupo = _grupo_cobro(l)
+        if not grupo:
+            continue
+        importe = ingreso_mensual(l)
+        texto = whatsapp = None
+        if grupo in ("deben", "proximos") and l.renueva:
+            texto = _texto_recordatorio(l, importe)
+            telefono = "".join(ch for ch in (l.contacto_telefono or "") if ch.isdigit())
+            if len(telefono) == 9:
+                telefono = "34" + telefono
+            if len(telefono) >= 11:
+                whatsapp = f"https://wa.me/{telefono}?text={urllib.parse.quote(texto)}"
+        clientes.append({
+            "id": l.id, "nombre": l.nombre, "sistema": l.sistema, "estado": l.estado, "grupo": grupo,
+            "renueva": l.renueva, "dias": l.dias, "prueba_hasta": l.prueba_hasta, "motivo_suspension": l.motivo_suspension,
+            "vencida": grupo == "deben" and l.estado != "suspendido", "importe_cents": importe,
+            "contacto_nombre": l.contacto_nombre, "contacto_email": l.contacto_email, "contacto_telefono": l.contacto_telefono,
+            "texto": texto, "whatsapp": whatsapp,
+        })
+    clientes.sort(key=lambda c: (c["dias"] is None, c["dias"] if c["dias"] is not None else 0, (c["nombre"] or "").lower()))
+    deben = [c for c in clientes if c["grupo"] == "deben"]
+    proximos = [c for c in clientes if c["grupo"] == "proximos"]
+    return jsonify({
+        "clientes": clientes,
+        "resumen": {
+            "total_mes_cents": sum(c["importe_cents"] for c in clientes if c["estado"] == "activo"),
+            "por_cobrar_cents": sum(c["importe_cents"] for c in deben + proximos),
+            "deben": len(deben), "proximos": len(proximos),
+        },
+    })
+
+
 # Dónde está cada sistema, para avisarle de un cobro (se puede cambiar con SISTEMAS_URLS: «hosteleria=https://...;...»)
 URLS_SISTEMAS = {
     "hosteleria": "https://hosteleria.firztnet.es", "peluquerias": "https://peluquerias.firztnet.es",
