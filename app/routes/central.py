@@ -254,6 +254,40 @@ MODULOS_EXTRA = {
 }
 
 
+def precios_modulos():
+    """Precio general al mes de cada módulo, en céntimos (lo pones tú en Central). Se lee una vez por petición."""
+    from flask import g, has_app_context
+    if has_app_context() and hasattr(g, "_precios_modulos"):
+        return g._precios_modulos
+    from app.models import ConfiguracionNegocio
+    conf = ConfiguracionNegocio.query.first()
+    datos = _json(getattr(conf, "precios_modulos_json", None), {}) if conf else {}
+    precios = {k: int(datos.get(k) or 0) for k in MODULOS_EXTRA if isinstance(datos.get(k), (int, float))}
+    if has_app_context():
+        g._precios_modulos = precios
+    return precios
+
+
+def _precio_valido(valor):
+    return isinstance(valor, int) and not isinstance(valor, bool) and 0 <= valor <= 100_000
+
+
+def precio_modulo(l, clave, guardados=None, generales=None):
+    """Lo que paga este cliente al mes por un módulo: su precio propio si se lo has puesto, si no el general."""
+    g = (guardados if guardados is not None else _modulos_guardados(l)).get(clave) or {}
+    if _precio_valido(g.get("precio_cents")):
+        return g["precio_cents"]
+    return (generales if generales is not None else precios_modulos()).get(clave, 0)
+
+
+def extras_mensuales(l):
+    """Suma al mes de los módulos extra que tiene activados."""
+    guardados = _modulos_guardados(l)
+    generales = precios_modulos()
+    return sum(precio_modulo(l, k, guardados, generales) for k, m in MODULOS_EXTRA.items()
+               if l.sistema in m["sistemas"] and (guardados.get(k) or {}).get("activo"))
+
+
 def _modulos_guardados(l):
     datos = _json(getattr(l, "modulos_json", None), {})
     return datos if isinstance(datos, dict) else {}
@@ -275,7 +309,10 @@ def _modulos_ficha(l):
         cambio = g.get("cambio")
         # Su sistema recoge el cambio en la respuesta a su envío de cada 10 minutos
         recogido = bool(cambio and l.sincronizado and l.sincronizado.isoformat() > cambio)
+        propio = g.get("precio_cents") if _precio_valido(g.get("precio_cents")) else None
         lista.append({"clave": k, "nombre": m["nombre"], "detalle": m["detalle"], "activo": bool(g.get("activo")),
+                      "precio_cents": precio_modulo(l, k, guardados), "precio_propio_cents": propio,
+                      "precio_general_cents": precios_modulos().get(k, 0),
                       "desde": g.get("desde"), "cambio": (cambio + "Z") if cambio else None, "recogido": recogido,
                       "historial": (g.get("historial") or [])[-20:]})
     return lista
@@ -298,6 +335,7 @@ def _ficha(l, peticiones=None, completa=False):
         "ayudas_abiertas": len(abiertas), "ayudas_total": len(peticiones or []),
         "notas": l.notas, "sincronizado": (l.sincronizado.isoformat() + "Z") if l.sincronizado else None,
         "cuota_manual_cents": l.cuota_manual_cents, "ingreso_mes_cents": ingreso_mensual(l),
+        "cuota_base_cents": cuota_base(l), "extras_mes_cents": extras_mensuales(l),
         "modulos": _modulos_ficha(l),
     }
     visitas = _json(getattr(l, "visitas_json", None), [])
@@ -456,8 +494,75 @@ def cambiar_modulo_cliente(local_id, clave):
         g["historial"] = historial[-50:]
         guardados[clave] = g
         l.modulos_json = json.dumps(guardados, ensure_ascii=False)
+        _foto_del_dia()  # lo que te deja al mes cambia con el precio del módulo
         db.session.commit()
     return jsonify(_ficha(l, _peticiones_de(l), completa=True))
+
+
+@central_bp.patch("/clientes/<int:local_id>/modulos/<clave>")
+def precio_modulo_cliente(local_id, clave):
+    """Precio propio de un módulo para este cliente (p. ej. un descuento). null = el precio general."""
+    import json
+    from app.models import LocalCliente
+    l = LocalCliente.query.get_or_404(local_id)
+    m = MODULOS_EXTRA.get(clave)
+    if not m or l.sistema not in m["sistemas"]:
+        return jsonify({"error": "Ese módulo no existe para este sistema"}), 400
+    data = request.get_json(silent=True) or {}
+    valor = data.get("precio_cents")
+    if valor is not None and not _precio_valido(valor):
+        return jsonify({"error": "Precio no válido"}), 400
+    guardados = _modulos_guardados(l)
+    g = guardados.get(clave) or {}
+    if valor is None:
+        g.pop("precio_cents", None)
+    else:
+        g["precio_cents"] = valor
+    guardados[clave] = g
+    l.modulos_json = json.dumps(guardados, ensure_ascii=False)
+    _foto_del_dia()
+    db.session.commit()
+    return jsonify(_ficha(l, _peticiones_de(l), completa=True))
+
+
+@central_bp.get("/modulos")
+def lista_modulos():
+    """Los módulos extra con su precio general y cuántos clientes los tienen activados."""
+    from app.models import LocalCliente
+    precios = precios_modulos()
+    clientes = LocalCliente.query.all()
+    salida = []
+    for k, m in MODULOS_EXTRA.items():
+        con = [l for l in clientes if l.sistema in m["sistemas"] and (_modulos_guardados(l).get(k) or {}).get("activo")]
+        salida.append({"clave": k, "nombre": m["nombre"], "detalle": m["detalle"], "sistemas": list(m["sistemas"]),
+                       "precio_cents": precios.get(k, 0), "activos": len(con),
+                       "ingreso_mes_cents": sum(precio_modulo(l, k) for l in con)})
+    return jsonify(salida)
+
+
+@central_bp.patch("/modulos/<clave>")
+def cambiar_precio_modulo(clave):
+    """Precio general al mes de un módulo: se suma solo a lo que te paga cada cliente que lo tenga activado."""
+    import json
+    from flask import g
+    from app.models import ConfiguracionNegocio
+    if clave not in MODULOS_EXTRA:
+        return jsonify({"error": "Ese módulo no existe"}), 404
+    valor = (request.get_json(silent=True) or {}).get("precio_cents")
+    if not _precio_valido(valor):
+        return jsonify({"error": "Escribe un precio, por ejemplo 5 o 4,90"}), 400
+    conf = ConfiguracionNegocio.query.first()
+    if not conf:
+        conf = ConfiguracionNegocio()
+        db.session.add(conf)
+    precios = _json(conf.precios_modulos_json, {})
+    precios = precios if isinstance(precios, dict) else {}
+    precios[clave] = valor
+    conf.precios_modulos_json = json.dumps(precios)
+    g.pop("_precios_modulos", None)
+    _foto_del_dia()
+    db.session.commit()
+    return lista_modulos()
 
 
 @central_bp.patch("/clientes/<int:local_id>")
@@ -564,14 +669,19 @@ PERIODO_MESES = {"mensual": 1, "trimestral": 3, "semestral": 6, "anual": 12}
 SISTEMAS_CON_CLIENTES = ("hosteleria", "peluquerias", "reformas", "logistica", "reciclaje", "pos", "finanzas")
 
 
-def ingreso_mensual(l):
-    """Lo que te deja ese cliente al mes: la cuota que pongas tú o, si no, la de su sistema (pasada a mensual)."""
+def cuota_base(l):
+    """La cuota de su sistema al mes: la que pongas tú o, si no, la que manda su sistema (pasada a mensual)."""
     if l.cuota_manual_cents is not None:
         return l.cuota_manual_cents
     uso = _json(l.uso_json, None) or {}
     cuota = uso.get("cuota_cents") or 0
     meses = PERIODO_MESES.get(uso.get("periodo") or "mensual", 1)
     return int(round(cuota / meses)) if isinstance(cuota, (int, float)) else 0
+
+
+def ingreso_mensual(l):
+    """Lo que te deja ese cliente al mes: su cuota más los módulos extra que tenga activados."""
+    return cuota_base(l) + extras_mensuales(l)
 
 
 def _anotar_evento(l, nuevo, antes, despues=None):

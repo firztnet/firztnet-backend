@@ -65,6 +65,7 @@ COLUMNAS_NUEVAS = {
         ("telegram_chat_id", "VARCHAR(40)"),
         ("telefono_bizum", "VARCHAR(20)"),
         ("visitas_vistas_hasta", "DATETIME"),
+        ("precios_modulos_json", "TEXT"),
     ],
     # Firztnet Central: vigilancia automática de las webs de los clientes
     "sistemas_vigilados": [

@@ -52,6 +52,8 @@ OBLIGATORIO = {
     "app/routes/central.py": [
         ('"tarjeta": {"nombre": "Tarjeta digital"', "Central: módulo extra Tarjeta digital (peluquerías)"),
         ('"sistemas": ("peluquerias", "reformas", "logistica")}', "Central: Tarjeta digital también para reformas y logística"),
+        ("def cambiar_precio_modulo(", "Central: precio general de cada módulo extra"),
+        ("def extras_mensuales(", "Central: los módulos activados se suman a lo que paga cada cliente"),
         ("/entrada/ayuda", "Central: recibir «Pedir ayuda»"),
         ("/entrada/locales", "Central: recibir las fichas de los clientes"),
         ("def cambiar_modulo_cliente", "Central: activar o desactivar módulos extra (reseñas)"),

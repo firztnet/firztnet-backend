@@ -494,6 +494,7 @@ class ConfiguracionNegocio(db.Model):
     # Hasta qué momento has visto la actividad de tus webs. Lo que llegue después es "nuevo" en la campana
     # y en la pantalla Visitas web. Se guarda aquí (y no en el navegador) para que valga igual en el móvil y el ordenador.
     visitas_vistas_hasta = db.Column(db.DateTime, default=datetime.utcnow)
+    precios_modulos_json = db.Column(db.Text)  # Central: precio general al mes de cada módulo extra {clave: céntimos}
 
     def to_dict(self):
         return {
