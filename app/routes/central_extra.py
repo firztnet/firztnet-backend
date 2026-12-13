@@ -589,7 +589,8 @@ def cambiar_suspension(local_id):
 # de ese sistema): allí desaparece de su panel de superadministrador y sus datos se guardan aparte en
 # «eliminados». Después se quita su ficha de Central. Los cobros ya apuntados en «Ventas» se quedan
 # (son tu contabilidad). Si ya está «De baja» (lo eliminaste en su sistema), solo se quita de aquí.
-SISTEMAS_ELIMINABLES = ("hosteleria", "peluquerias")
+SISTEMAS_ELIMINABLES = ("hosteleria", "peluquerias", "talleres", "reformas", "logistica", "reciclaje", "finanzas")
+RUTA_ELIMINAR = {"logistica": "/central/eliminar"}  # el resto: /api/central/eliminar
 
 
 def _quitar_ficha_de_central(l):
@@ -628,11 +629,15 @@ def eliminar_cliente(local_id):
         if not url or not clave:
             return jsonify({"error": "Falta la clave de ese sistema en Central"}), 502
         try:
-            r = requests.post(url + "/api/central/eliminar", timeout=20, json={"slug": l.slug, "confirm": l.slug},
+            r = requests.post(url + RUTA_ELIMINAR.get(l.sistema, "/api/central/eliminar"), timeout=20, json={"slug": l.slug, "confirm": l.slug},
                               headers={"X-Firztnet-Clave": clave, "User-Agent": "FirztnetCentral"})
             datos = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
         except Exception:  # noqa: BLE001
             return jsonify({"error": "No se pudo contactar con su sistema: no se ha eliminado nada"}), 502
+        if not isinstance(datos, dict):
+            datos = {}
+        if "error" not in datos and isinstance(datos.get("detail"), str):  # Logística responde con «detail»
+            datos["error"] = datos["detail"]
         ya_no_esta = r.status_code == 404 and "no existe" in str(datos.get("error", ""))
         if r.status_code == 404 and not datos:
             return jsonify({"error": "Su sistema aún no tiene la versión que permite eliminar desde Central"}), 502
