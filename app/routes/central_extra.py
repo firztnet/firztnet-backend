@@ -583,6 +583,65 @@ def cambiar_suspension(local_id):
     return jsonify({"ok": True, "estado": dato})
 
 
+
+# ---------------- Eliminar un cliente (13/12/2026) ----------------
+# Para clientes de prueba o que se han ido. La orden va a su sistema (/api/central/eliminar, con la clave
+# de ese sistema): allí desaparece de su panel de superadministrador y sus datos se guardan aparte en
+# «eliminados». Después se quita su ficha de Central. Los cobros ya apuntados en «Ventas» se quedan
+# (son tu contabilidad). Si ya está «De baja» (lo eliminaste en su sistema), solo se quita de aquí.
+SISTEMAS_ELIMINABLES = ("hosteleria", "peluquerias")
+
+
+def _quitar_ficha_de_central(l):
+    from app.models import EventoCliente, IncidenciaSistema, InformeMensual, SistemaVigilado
+    vigilados = [s.id for s in SistemaVigilado.query.filter_by(local_id=l.id).all()]
+    if vigilados:
+        IncidenciaSistema.query.filter(IncidenciaSistema.sistema_id.in_(vigilados)).delete(synchronize_session=False)
+        SistemaVigilado.query.filter(SistemaVigilado.id.in_(vigilados)).delete(synchronize_session=False)
+    EventoCliente.query.filter_by(local_id=l.id).delete()
+    InformeMensual.query.filter_by(local_id=l.id).delete()
+    db.session.delete(l)
+    try:
+        from app.routes.central import _foto_del_dia
+        db.session.flush()
+        _foto_del_dia()
+    except Exception:  # noqa: BLE001  (el cuadro de mando se rehace solo con el siguiente parte)
+        pass
+
+
+@central_bp.post("/clientes/<int:local_id>/eliminar")
+@limiter.limit("10 per minute")
+def eliminar_cliente(local_id):
+    import requests
+    from app.routes.central import _claves
+    l = LocalCliente.query.get_or_404(local_id)
+    data = request.get_json(silent=True) or {}
+    if str(data.get("confirm") or "").strip().lower() != (l.slug or "").lower():
+        return jsonify({"error": f"Para confirmar, escribe exactamente su dirección: «{l.slug}»"}), 400
+    nombre = l.nombre
+    if l.estado != "baja":
+        if l.sistema == "pos":
+            return jsonify({"error": "Las tiendas del Punto de venta se eliminan desde la sección «Punto de venta»"}), 400
+        if l.sistema not in SISTEMAS_ELIMINABLES:
+            return jsonify({"error": "Ese sistema todavía no permite eliminar clientes desde Central: elimínalo en su panel de superadministrador y luego, cuando aquí salga «De baja», quítalo de Central"}), 400
+        url, clave = _url_sistema(l.sistema), _claves().get(l.sistema)
+        if not url or not clave:
+            return jsonify({"error": "Falta la clave de ese sistema en Central"}), 502
+        try:
+            r = requests.post(url + "/api/central/eliminar", timeout=20, json={"slug": l.slug, "confirm": l.slug},
+                              headers={"X-Firztnet-Clave": clave, "User-Agent": "FirztnetCentral"})
+            datos = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        except Exception:  # noqa: BLE001
+            return jsonify({"error": "No se pudo contactar con su sistema: no se ha eliminado nada"}), 502
+        ya_no_esta = r.status_code == 404 and "no existe" in str(datos.get("error", ""))
+        if r.status_code == 404 and not datos:
+            return jsonify({"error": "Su sistema aún no tiene la versión que permite eliminar desde Central"}), 502
+        if not ya_no_esta and (r.status_code != 200 or not datos.get("eliminado")):
+            return jsonify({"error": datos.get("error") or f"Su sistema respondió con un error ({r.status_code}): no se ha eliminado nada"}), 502
+    _quitar_ficha_de_central(l)
+    db.session.commit()
+    return jsonify({"ok": True, "eliminado": nombre})
+
 # ====================== Tablero de clientes: los del taller ======================
 # La pantalla «Clientes» de Central pone en columnas por estado a los clientes de tus sistemas
 # y, en su pestaña, a los del taller (Reparaciones). Aquí se calcula el estado de cada uno.
