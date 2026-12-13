@@ -58,7 +58,7 @@ OBLIGATORIO = {
         ("/entrada/locales", "Central: recibir las fichas de los clientes"),
         ("def cambiar_modulo_cliente", "Central: activar o desactivar módulos extra (reseñas)"),
     ],
-    "app/routes/central_extra.py": [("def guardar_copia_sistema", "Central: copias de los sistemas"), ("def cambiar_suspension", "Central: suspensiones desde Central"), ("\"finanzas\": \"https://finanzas.firztnet.es\"", "Central: dirección de Finanzas"), ("def clientes_taller", "Central: clientes del taller en el tablero"), ("def cobros_todos(", "Central: Cobros con todos los clientes por apartados")],
+    "app/routes/central_extra.py": [("def guardar_copia_sistema", "Central: copias de los sistemas"), ("def cambiar_suspension", "Central: suspensiones desde Central"), ("\"finanzas\": \"https://finanzas.firztnet.es\"", "Central: dirección de Finanzas"), ("\"talleres\": \"https://talleres.firztnet.es\"", "Central: dirección de Talleres"), ("def clientes_taller", "Central: clientes del taller en el tablero"), ("def cobros_todos(", "Central: Cobros con todos los clientes por apartados")],
     "app/routes/central_ingresos.py": [("def ingresos(", "Central: Ingresos por sección y por cliente")],
     "app/salud.py": [("def comprobar_todo", "Central: la vigilancia de los sistemas")],
     "app/routes/flota.py": [("flota_bp", "Flota")],

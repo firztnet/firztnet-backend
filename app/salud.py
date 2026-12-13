@@ -38,6 +38,7 @@ _CERROJO = threading.Lock()
 SISTEMAS_POR_DEFECTO = [
     ("Hostelería", "https://hosteleria.firztnet.es/", "sistema"),
     ("Peluquerías", "https://peluquerias.firztnet.es/", "sistema"),
+    ("Talleres", "https://talleres.firztnet.es/", "sistema"),
     ("Reformas", "https://reformas.firztnet.es/", "sistema"),
     ("Logística", "https://logistica.firztnet.es/", "sistema"),
     ("Reciclaje", "https://admin.reciclar.firztnet.es/plataforma/", "sistema"),
@@ -76,6 +77,11 @@ def asegurar_por_defecto():
         panel.url = "https://central.firztnet.es/"
         if panel.nombre == "Reparaciones (panel)":
             panel.nombre = "Central (panel)"
+        db.session.commit()
+    # 13/12/2026: Talleres entra en la vigilancia de las instalaciones que ya existían
+    if SistemaVigilado.query.count() and not SistemaVigilado.query.filter(SistemaVigilado.url.in_(("https://talleres.firztnet.es/", "https://talleres.firztnet.es"))).first():
+        ultimo = SistemaVigilado.query.order_by(SistemaVigilado.orden.desc()).first()
+        db.session.add(SistemaVigilado(nombre="Talleres", url="https://talleres.firztnet.es/", tipo="sistema", orden=(ultimo.orden or 0) + 1 if ultimo else 0))
         db.session.commit()
     if SistemaVigilado.query.count() == 0:
         for i, (nombre, url, tipo) in enumerate(SISTEMAS_POR_DEFECTO):
@@ -265,7 +271,7 @@ def _ronda():
     _avisar_webs_clientes(caidas, vueltas)
 
 
-NOMBRE_PLATAFORMA = {"hosteleria": "Hostelería", "peluquerias": "Peluquerías", "reciclaje": "Reciclaje", "reformas": "Reformas", "logistica": "Logística", "finanzas": "Finanzas"}
+NOMBRE_PLATAFORMA = {"hosteleria": "Hostelería", "peluquerias": "Peluquerías", "reciclaje": "Reciclaje", "reformas": "Reformas", "logistica": "Logística", "finanzas": "Finanzas", "talleres": "Talleres"}
 
 
 def _avisar_webs_clientes(caidas, vueltas):
