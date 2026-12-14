@@ -145,11 +145,15 @@ def licencia_de(t, machine_id, manual=False):
         tipo, hasta = "cuota", (t.pagado_hasta or hoy) + timedelta(days=t.dias_gracia or 0)
     # Cuota y prueba: tiene que hablar con Central de vez en cuando (no si se activó a mano, sin internet)
     conexion = None if (tipo == "unico" or manual) else (ahora + timedelta(days=t.dias_sin_conexion or 15)).isoformat(timespec="seconds") + "Z"
+    # Extras contratados (Veri*Factu…): van firmados, así la tienda no puede activárselos por su cuenta
+    from app.routes.central import modulos_activos
+    ficha = LocalCliente.query.filter_by(sistema="pos", slug=t.slug).first()
+    modulos = modulos_activos(ficha) if ficha else {}
     return _firmar({
         "v": 1, "tienda": t.slug, "negocio": t.nombre, "machine": machine_id, "tipo": tipo,
         "hasta": hasta.isoformat() if hasta else None,
         "pagado_hasta": t.pagado_hasta.isoformat() if (tipo == "cuota" and t.pagado_hasta) else None,
-        "conexion_hasta": conexion, "equipos": t.max_equipos or 1,
+        "conexion_hasta": conexion, "equipos": t.max_equipos or 1, "modulos": modulos,
         "emitida": ahora.isoformat(timespec="seconds") + "Z",
     })
 

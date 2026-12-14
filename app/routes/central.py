@@ -253,6 +253,9 @@ MODULOS_EXTRA = {
                 "sistemas": ("peluquerias", "reformas", "logistica", "talleres")},
     "web": {"nombre": "Web del taller", "detalle": "Página web propia en su dirección, con servicios, precios cerrados, opiniones y «Pide cita»",
             "sistemas": ("talleres",)},
+    "verifactu": {"nombre": "Veri*Factu · Hacienda", "detalle": "Tickets y facturas registrados con QR y enviados solos a la AEAT (obligatorio en 2027). "
+                  "Si se quita después de activarlo, su programa sigue registrando (la ley lo exige) y le sale un aviso de pago pendiente",
+                  "sistemas": ("pos",)},
 }
 
 
