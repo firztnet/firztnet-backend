@@ -302,7 +302,7 @@ URLS_SISTEMAS = {
     "hosteleria": "https://hosteleria.firztnet.es", "peluquerias": "https://peluquerias.firztnet.es",
     "logistica": "https://logistica.firztnet.es", "reciclaje": "https://admin.reciclar.firztnet.es",
     "reformas": "https://reformas.firztnet.es", "finanzas": "https://finanzas.firztnet.es",
-    "talleres": "https://talleres.firztnet.es",
+    "talleres": "https://talleres.firztnet.es", "parking": "https://parking.firztnet.es",
 }
 RUTA_PAGO = {"logistica": "/central/pago"}  # el resto: /api/central/pago
 
@@ -497,7 +497,7 @@ def aviso_diario_copias():
 # Suspender o reactivar a un cliente de tus sistemas desde Central, sin entrar en su panel de
 # superadministrador. La orden va a su sistema (/api/central/estado, con la clave de ese sistema);
 # allí queda apuntada y su panel de superadministrador la ve igual. Sus datos no se tocan nunca.
-SISTEMAS_SUSPENDIBLES = ("hosteleria", "peluquerias", "talleres", "reformas", "logistica", "reciclaje", "pos", "finanzas")
+SISTEMAS_SUSPENDIBLES = ("hosteleria", "peluquerias", "talleres", "parking", "reformas", "logistica", "reciclaje", "pos", "finanzas")
 RUTA_ESTADO = {"logistica": "/central/estado"}  # el resto: /api/central/estado
 
 
@@ -589,7 +589,7 @@ def cambiar_suspension(local_id):
 # de ese sistema): allí desaparece de su panel de superadministrador y sus datos se guardan aparte en
 # «eliminados». Después se quita su ficha de Central. Los cobros ya apuntados en «Ventas» se quedan
 # (son tu contabilidad). Si ya está «De baja» (lo eliminaste en su sistema), solo se quita de aquí.
-SISTEMAS_ELIMINABLES = ("hosteleria", "peluquerias", "talleres", "reformas", "logistica", "reciclaje", "finanzas")
+SISTEMAS_ELIMINABLES = ("hosteleria", "peluquerias", "talleres", "parking", "reformas", "logistica", "reciclaje", "finanzas")
 RUTA_ELIMINAR = {"logistica": "/central/eliminar"}  # el resto: /api/central/eliminar
 
 

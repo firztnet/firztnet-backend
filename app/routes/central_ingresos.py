@@ -14,7 +14,7 @@ from flask import jsonify, request
 from app.models import Cliente, LocalCliente, MovimientoFinanciero, Reparacion, Venta
 from app.routes.central import NOMBRE_SISTEMA, central_bp, ingreso_mensual
 
-ORDEN_SECCIONES = ["hosteleria", "peluquerias", "talleres", "reformas", "logistica", "reciclaje", "finanzas", "pos", "reparaciones", "otras"]
+ORDEN_SECCIONES = ["hosteleria", "peluquerias", "talleres", "parking", "reformas", "logistica", "reciclaje", "finanzas", "pos", "reparaciones", "otras"]
 NOMBRE_SECCION = {**NOMBRE_SISTEMA, "reparaciones": "Reparaciones (taller)", "otras": "Webs y otras ventas"}
 TIPO_VENTA = {"web": "Web", "app": "App", "sistema": "Sistema", "afiliado": "Afiliados", "otro": "Otro"}
 
