@@ -418,6 +418,19 @@ def _movil_del_parte(t, data):
     return {"activo": True, "enlace": _movil_enlace(t)}
 
 
+@pos_bp.post("/entrada/movil")
+@limiter.limit("240 per hour")
+def movil_recibir():
+    """«Ventas en el móvil» casi en directo: la tienda manda solo el resumen tras sus ventas (sin esperar al parte)."""
+    e = _del_token()
+    if not e or not e.activo:
+        return jsonify({"error": "Equipo no reconocido"}), 401
+    data = request.get_json(silent=True) or {}
+    respuesta = _movil_del_parte(e.tienda, data)
+    db.session.commit()
+    return jsonify(respuesta)
+
+
 @pos_bp.post("/entrada/movil-enlace")
 @limiter.limit("10 per hour")
 def movil_enlace_nuevo():
@@ -444,6 +457,10 @@ def movil_ver(token):
         return jsonify({"error": "Este enlace ya no es válido. Pide el nuevo en la Configuración de tu punto de venta."}), 404
     if not _movil_activo(t):
         return jsonify({"error": "«Ventas en el móvil» no está activo para esta tienda.", "inactivo": True, "negocio": t.nombre}), 403
+    recibido = t.movil_fecha.isoformat(timespec="seconds") + "Z" if t.movil_fecha else None
+    # El móvil pregunta cada 30 s: si no ha llegado nada nuevo, respuesta de pocos bytes
+    if recibido and request.args.get("desde") == recibido:
+        return jsonify({"sin_cambios": True, "recibido": recibido, "ahora": datetime.utcnow().isoformat(timespec="seconds") + "Z"})
     datos = None
     try:
         datos = json.loads(t.movil_json) if t.movil_json else None
