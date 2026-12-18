@@ -454,6 +454,41 @@ def movil_ver(token):
                     "ahora": datetime.utcnow().isoformat(timespec="seconds") + "Z"})
 
 
+def _tienda_de_ficha(local_id):
+    l = LocalCliente.query.get_or_404(local_id)
+    if l.sistema != "pos":
+        return l, None
+    return l, PosTienda.query.filter_by(slug=l.slug).first()
+
+
+@pos_bp.get("/clientes/<int:local_id>/movil")
+def movil_de_ficha(local_id):
+    """Desde la ficha de Central (con tu login): el enlace del titular, para mandárselo por WhatsApp."""
+    l, t = _tienda_de_ficha(local_id)
+    if not t:
+        return jsonify({"error": "Esta ficha no es de una tienda del punto de venta"}), 404
+    if not _movil_activo(t):
+        return jsonify({"activo": False})
+    enlace = _movil_enlace(t)
+    db.session.commit()
+    return jsonify({"activo": True, "enlace": enlace, "telefono": l.contacto_telefono or t.contacto_telefono or "",
+                    "contacto": l.contacto_nombre or t.contacto_nombre or "",
+                    "recibido": t.movil_fecha.isoformat(timespec="seconds") + "Z" if t.movil_fecha else None})
+
+
+@pos_bp.post("/clientes/<int:local_id>/movil/nuevo")
+def movil_nuevo_de_ficha(local_id):
+    """Enlace nuevo: el anterior deja de funcionar al momento; la tienda recibe el nuevo en su próxima conexión."""
+    l, t = _tienda_de_ficha(local_id)
+    if not t or not _movil_activo(t):
+        return jsonify({"error": "«Ventas en el móvil» no está activo para esta tienda"}), 400
+    enlace = _movil_enlace(t, nuevo=True)
+    db.session.commit()
+    return jsonify({"activo": True, "enlace": enlace, "telefono": l.contacto_telefono or t.contacto_telefono or "",
+                    "contacto": l.contacto_nombre or t.contacto_nombre or "",
+                    "recibido": t.movil_fecha.isoformat(timespec="seconds") + "Z" if t.movil_fecha else None})
+
+
 @pos_bp.post("/entrada/copia")
 @limiter.limit("10 per minute")
 def recibir_copia():
