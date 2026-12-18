@@ -531,10 +531,77 @@ def _num_version(texto):
         return (0,)
 
 
-def _carpeta_versiones():
-    raiz = os.environ.get("POS_COPIAS_DIR") or os.path.join(
+VERSIONES_A_GUARDAR = 3          # zips que se guardan siempre (los más nuevos), además de los que aún se ofrecen
+MARGEN_DISCO = 25 * 1024 * 1024  # espacio que se deja libre para la base de datos y las copias
+
+
+def _raiz_pos():
+    return os.environ.get("POS_COPIAS_DIR") or os.path.join(
         os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") or os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "pos-copias")
-    return os.path.join(raiz, "_versiones")
+
+
+def _tamano_carpeta(ruta):
+    total = 0
+    for base, _, archivos in os.walk(ruta):
+        for a in archivos:
+            try:
+                total += os.path.getsize(os.path.join(base, a))
+            except OSError:
+                pass
+    return total
+
+
+def _espacio():
+    """Disco de Central (el volumen de Railway): total, usado y libre, y cuánto ocupan las actualizaciones y las copias."""
+    import shutil
+    raiz = _raiz_pos()
+    os.makedirs(raiz, exist_ok=True)
+    try:
+        d = shutil.disk_usage(os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") or raiz)
+        total, usado, libre = d.total, d.used, d.free
+    except OSError:
+        total = usado = libre = None
+    versiones = _tamano_carpeta(_carpeta_versiones())
+    return {"total": total, "usado": usado, "libre": libre, "versiones": versiones,
+            "copias": max(0, _tamano_carpeta(raiz) - versiones)}
+
+
+def _versiones_necesarias():
+    """Ids de las versiones cuyo zip hay que guardar: las 3 más nuevas, las que aún se le pueden ofrecer a alguna
+    tienda (la más nueva publicada para ella) y las sin publicar más nuevas que lo publicado."""
+    todas = sorted(PosVersion.query.all(), key=lambda v: _num_version(v.version), reverse=True)
+    guardar = {v.id for v in todas[:VERSIONES_A_GUARDAR]}
+    publicadas = [v for v in todas if v.estado == "publicada"]
+    for t in PosTienda.query.all():
+        for v in publicadas:   # ya van de la más nueva a la más vieja
+            if v.destino == "todas" or t.id in _tiendas_de(v):
+                guardar.add(v.id)
+                break
+    tope = max((_num_version(v.version) for v in publicadas if v.destino == "todas"), default=(0,))
+    guardar |= {v.id for v in todas if v.estado == "borrador" and _num_version(v.version) > tope}
+    return guardar
+
+
+def _limpiar_versiones():
+    """Borra los zips de las versiones viejas que ya no se ofrecen a nadie (su ficha se queda, como historial).
+    Devuelve los bytes liberados."""
+    necesarias = _versiones_necesarias()
+    liberado = 0
+    for v in PosVersion.query.all():
+        if v.id in necesarias:
+            continue
+        ruta = os.path.join(_carpeta_versiones(), v.archivo)
+        try:
+            tam = os.path.getsize(ruta)
+            os.remove(ruta)
+            liberado += tam
+        except OSError:
+            pass
+    return liberado
+
+
+def _carpeta_versiones():
+    return os.path.join(_raiz_pos(), "_versiones")
 
 
 def _tiendas_de(v):
@@ -603,6 +670,7 @@ def _version_dict(v):
     destinatarios = [e for e in equipos if v.destino == "todas" or e.tienda_id in _tiendas_de(v)]
     ya = [e for e in destinatarios if _num_version(e.version) >= _num_version(v.version)]
     return {"id": v.id, "version": v.version, "notas": v.notas or "", "tamano": v.tamano, "estado": v.estado,
+            "archivo_guardado": os.path.isfile(os.path.join(_carpeta_versiones(), v.archivo)),
             "destino": v.destino, "tiendas": _tiendas_de(v), "subida": v.subida.isoformat() + "Z" if v.subida else None,
             "equipos_destino": len(destinatarios), "equipos_al_dia": len(ya),
             "fallidas": sum(1 for e in destinatarios if e.actualizacion_estado == "fallida" and e.actualizacion_version == v.version),
@@ -635,7 +703,19 @@ def _estado_actualizacion(e, v):
 @pos_bp.get("/versiones")
 def listar_versiones():
     versiones = sorted(PosVersion.query.all(), key=lambda v: _num_version(v.version), reverse=True)
-    return jsonify({"versiones": [_version_dict(v) for v in versiones], "firma_lista": _clave_privada() is not None})
+    return jsonify({"versiones": [_version_dict(v) for v in versiones], "firma_lista": _clave_privada() is not None,
+                    "espacio": _espacio()})
+
+
+@pos_bp.post("/versiones/limpiar")
+def limpiar_versiones():
+    """Botón «Liberar espacio»: borra los zips viejos que ya no se ofrecen a ninguna tienda."""
+    liberado = _limpiar_versiones()
+    return jsonify({"liberado": liberado, "espacio": _espacio()})
+
+
+def _mb(n):
+    return f"{(n or 0) / 1048576:.0f} MB"
 
 
 @pos_bp.post("/versiones")
@@ -656,7 +736,24 @@ def subir_version():
     os.makedirs(_carpeta_versiones(), exist_ok=True)
     nombre = f"FirztnetPOS-{version}.zip"
     ruta = os.path.join(_carpeta_versiones(), nombre)
-    f.save(ruta)
+    # Antes de guardar: que quepa. Si no, primero se borran los zips viejos que ya no se ofrecen a nadie.
+    necesita = (request.content_length or 0) + MARGEN_DISCO
+    if (_espacio()["libre"] or 0) < necesita:
+        _limpiar_versiones()
+    esp = _espacio()
+    if esp["libre"] is not None and esp["libre"] < necesita:
+        return jsonify({"error": f"No queda espacio en el disco de Central: hay {_mb(esp['libre'])} libres y hacen falta unos {_mb(necesita)}. "
+                                 f"Las actualizaciones ocupan {_mb(esp['versiones'])} y las copias de las tiendas {_mb(esp['copias'])}. "
+                                 "Borra versiones viejas o amplía el volumen en Railway."}), 507
+    try:
+        f.save(ruta)
+    except OSError as err:
+        try:
+            os.remove(ruta)
+        except OSError:
+            pass
+        return jsonify({"error": f"No se pudo guardar el paquete en el disco de Central ({err.strerror or err}). "
+                                 f"Quedan {_mb(_espacio()['libre'])} libres."}), 507
     try:
         tamano = os.path.getsize(ruta)
         if tamano > MAX_PAQUETE:
@@ -682,6 +779,7 @@ def subir_version():
     v = PosVersion(version=version, notas=notas, archivo=nombre, sha256=sha, tamano=tamano, firma=firma)
     db.session.add(v)
     db.session.commit()
+    _limpiar_versiones()   # se quedan solo los zips que hacen falta: el disco no se vuelve a llenar
     return jsonify(_version_dict(v)), 201
 
 
