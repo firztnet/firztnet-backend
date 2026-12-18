@@ -1188,6 +1188,10 @@ class PosTienda(db.Model):
     codigo_hash = db.Column(db.String(64), index=True)      # código de activación (solo su huella)
     codigo_pista = db.Column(db.String(4))                  # sus 4 últimos caracteres, para reconocerlo
     codigo_cifrado = db.Column(db.Text)                     # el código cifrado con la SECRET_KEY, para volver a verlo en el panel
+    movil_hash = db.Column(db.String(64), index=True)       # «Ventas en el móvil»: huella del enlace privado del titular
+    movil_cifrado = db.Column(db.Text)                      # ese enlace cifrado con la SECRET_KEY (para mandárselo otra vez a su programa)
+    movil_json = db.Column(db.Text)                         # el último resumen de ventas que mandó la tienda
+    movil_fecha = db.Column(db.DateTime)                    # cuándo lo mandó (UTC)
     notas = db.Column(db.Text)
     creado = db.Column(db.DateTime, default=datetime.utcnow)
 

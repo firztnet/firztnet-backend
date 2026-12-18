@@ -92,6 +92,10 @@ COLUMNAS_NUEVAS = {
     ],
     "pos_tiendas": [
         ("codigo_cifrado", "TEXT"),
+        ("movil_hash", "VARCHAR(64)"),
+        ("movil_cifrado", "TEXT"),
+        ("movil_json", "TEXT"),
+        ("movil_fecha", "DATETIME"),
     ],
     "pos_equipos": [
         ("actualizacion_estado", "VARCHAR(20)"),

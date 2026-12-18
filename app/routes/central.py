@@ -260,6 +260,9 @@ MODULOS_EXTRA = {
     "verifactu": {"nombre": "Veri*Factu · Hacienda", "detalle": "Tickets y facturas registrados con QR y enviados solos a la AEAT (obligatorio en 2027). "
                   "Si se quita después de activarlo, su programa sigue registrando (la ley lo exige) y le sale un aviso de pago pendiente",
                   "sistemas": ("pos",)},
+    "ventas_movil": {"nombre": "Ventas en el móvil", "detalle": "El titular ve desde su móvil lo que vende la tienda: ventas, ganancia, caja, horas y productos, "
+                     "de hoy y de cualquier día, actualizado cada 10 minutos y al cerrar caja",
+                     "sistemas": ("pos",)},
 }
 
 

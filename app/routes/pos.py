@@ -360,10 +360,12 @@ def parte():
     if isinstance(guardar.get("errores"), list):
         guardar["errores"] = [str(x)[:300] for x in guardar["errores"][:20]]
     e.datos_json = json.dumps(guardar, default=str)[:20000]
+    movil = _movil_del_parte(t, data)
     sincronizar_ficha(t)
     _copia_del_sistema()
     db.session.commit()
     respuesta = _respuesta_equipo(t, e)
+    respuesta["movil"] = movil
     oferta = _actualizacion_para(e)
     if oferta:
         respuesta["actualizacion"] = oferta
@@ -371,6 +373,85 @@ def parte():
         limite = t.pagado_hasta + timedelta(days=t.dias_gracia or 0)
         respuesta["aviso"] = f"Tu cuota está pendiente. El programa seguirá funcionando hasta el {limite.strftime('%d/%m/%Y')}."
     return jsonify(respuesta)
+
+
+# ---------------------------------------------------------------------------
+# Extra «Ventas en el móvil»: la tienda manda un resumen (solo cifras y nombres de producto, nunca datos de sus
+# clientes) y el titular lo ve en su enlace privado central.firztnet.es/mi-tienda?t=...
+# ---------------------------------------------------------------------------
+MAX_MOVIL = 300_000
+
+
+def _movil_activo(t):
+    from app.routes.central import modulos_activos
+    ficha = LocalCliente.query.filter_by(sistema="pos", slug=t.slug).first()
+    return bool(ficha and modulos_activos(ficha).get("ventas_movil")) and t.estado != "baja"
+
+
+def _movil_enlace(t, nuevo=False):
+    from app.notificaciones import FRONTEND_URL
+    token = None
+    if t.movil_cifrado and not nuevo:
+        try:
+            token = _cifra_codigos().decrypt(t.movil_cifrado.encode()).decode("utf-8")
+        except Exception:  # noqa: BLE001
+            token = None
+        if token and _huella(token) != t.movil_hash:
+            token = None
+    if not token:
+        token = secrets.token_urlsafe(24)
+        t.movil_hash = _huella(token)
+        t.movil_cifrado = _cifra_codigos().encrypt(token.encode("utf-8")).decode()
+    return f"{FRONTEND_URL}/mi-tienda?t={token}"
+
+
+def _movil_del_parte(t, data):
+    """Guarda el resumen si el extra está activo y le dice a la tienda su enlace (o que no lo tiene contratado)."""
+    if not _movil_activo(t):
+        return {"activo": False}
+    resumen = data.get("movil")
+    if isinstance(resumen, dict):
+        texto = json.dumps(resumen, default=str)
+        if len(texto) <= MAX_MOVIL:
+            t.movil_json = texto
+            t.movil_fecha = datetime.utcnow()
+    return {"activo": True, "enlace": _movil_enlace(t)}
+
+
+@pos_bp.post("/entrada/movil-enlace")
+@limiter.limit("10 per hour")
+def movil_enlace_nuevo():
+    """Desde la tienda (solo su administrador): enlace nuevo; el anterior deja de funcionar al momento."""
+    e = _del_token()
+    if not e or not e.activo:
+        return jsonify({"error": "Equipo no reconocido"}), 401
+    t = e.tienda
+    if not _movil_activo(t):
+        return jsonify({"error": "«Ventas en el móvil» no está activo. Pídeselo a Firztnet."}), 403
+    enlace = _movil_enlace(t, nuevo=True)
+    db.session.commit()
+    return jsonify({"activo": True, "enlace": enlace})
+
+
+@pos_bp.get("/entrada/movil/<token>")
+@limiter.limit("120 per hour")
+def movil_ver(token):
+    """La página del titular (pública, con el enlace privado como llave)."""
+    if len(token or "") < 20:
+        return jsonify({"error": "Enlace no válido"}), 404
+    t = PosTienda.query.filter_by(movil_hash=_huella(token)).first()
+    if not t:
+        return jsonify({"error": "Este enlace ya no es válido. Pide el nuevo en la Configuración de tu punto de venta."}), 404
+    if not _movil_activo(t):
+        return jsonify({"error": "«Ventas en el móvil» no está activo para esta tienda.", "inactivo": True, "negocio": t.nombre}), 403
+    datos = None
+    try:
+        datos = json.loads(t.movil_json) if t.movil_json else None
+    except ValueError:
+        datos = None
+    return jsonify({"negocio": t.nombre, "estado": t.estado, "datos": datos,
+                    "recibido": t.movil_fecha.isoformat(timespec="seconds") + "Z" if t.movil_fecha else None,
+                    "ahora": datetime.utcnow().isoformat(timespec="seconds") + "Z"})
 
 
 @pos_bp.post("/entrada/copia")
