@@ -51,7 +51,7 @@ OBLIGATORIO = {
     ],
     "app/routes/central.py": [
         ('"tarjeta": {"nombre": "Tarjeta digital"', "Central: módulo extra Tarjeta digital (peluquerías)"),
-        ('"sistemas": ("peluquerias", "reformas", "logistica", "talleres")}', "Central: Tarjeta digital también para reformas, logística y talleres"),
+        ('"sistemas": ("peluquerias", "hosteleria", "reformas", "logistica", "talleres", "parking", "reciclaje")}', "Central: Reseñas y Tarjeta digital en los 7 sistemas (también Hostelería, Parking y Reciclaje)"),
         ('"web": {"nombre": "Web del taller"', "Central: módulo extra Web del taller (talleres)"),
         ('"lavados": {"nombre": "Lavados"', "Central: módulo extra Lavados (parking)"),
         ('"web_parking": {"nombre": "Web del parking"', "Central: módulo extra Web del parking"),
