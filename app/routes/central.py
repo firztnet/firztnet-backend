@@ -248,9 +248,9 @@ def _json(texto, defecto):
 # los datos del módulo (p. ej. las reseñas de sus clientes) se quedan en el sistema de ese negocio.
 MODULOS_EXTRA = {
     "resenas": {"nombre": "Reseñas", "detalle": "Pedir opiniones por WhatsApp y panel de valoraciones",
-                "sistemas": ("peluquerias", "hosteleria", "reformas", "logistica", "talleres")},
+                "sistemas": ("peluquerias", "hosteleria", "reformas", "logistica", "talleres", "parking", "reciclaje")},
     "tarjeta": {"nombre": "Tarjeta digital", "detalle": "Tarjeta de visita en el móvil con su logo, botones de reservar o pedir presupuesto, WhatsApp y su QR",
-                "sistemas": ("peluquerias", "reformas", "logistica", "talleres")},
+                "sistemas": ("peluquerias", "hosteleria", "reformas", "logistica", "talleres", "parking", "reciclaje")},
     "web": {"nombre": "Web del taller", "detalle": "Página web propia en su dirección, con servicios, precios cerrados, opiniones y «Pide cita»",
             "sistemas": ("talleres",)},
     "lavados": {"nombre": "Lavados", "detalle": "Lavadero del parking: servicios de lavado con sus precios, cola de lavados, cobro con o sin parking y aviso por WhatsApp cuando el coche está listo",
