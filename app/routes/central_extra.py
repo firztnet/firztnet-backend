@@ -706,3 +706,44 @@ def clientes_taller():
             "reparaciones": len(reps), "gastado": round(sum(cobrado.get(r.id, 0) for r in reps), 2),
         })
     return jsonify(salida)
+
+
+# ---------------- Paneles (19/12/2026) ----------------
+# Los paneles de superadministrador de tus sistemas, abiertos dentro de Central. Central pide a cada
+# sistema un pase de un solo uso (con la clave de ese sistema) y el panel lo abre en su marco: el sistema
+# crea allí la sesión de su superadministrador, sin pedir contraseña. El pase caduca en 60 segundos.
+SISTEMAS_PANELES = ("peluquerias", "hosteleria", "talleres", "parking", "reformas", "logistica", "reciclaje", "finanzas")
+RUTA_ACCESO = {"logistica": "/central/superadmin-acceso"}  # el resto: /api/central/superadmin-acceso
+
+
+@central_bp.get("/paneles")
+def paneles_sistemas():
+    """Qué paneles se pueden abrir desde aquí (hace falta la clave de cada sistema en Central)."""
+    from app.routes.central import _claves
+    claves = _claves()
+    return jsonify([{"sistema": s, "nombre": NOMBRE_SISTEMA.get(s, s), "conectado": bool(claves.get(s) and _url_sistema(s)),
+                     "url": _url_sistema(s)} for s in SISTEMAS_PANELES])
+
+
+@central_bp.post("/paneles/<sistema>/abrir")
+@limiter.limit("40 per minute")
+def abrir_panel_sistema(sistema):
+    import requests
+    from app.routes.central import _claves
+    if sistema not in SISTEMAS_PANELES:
+        return jsonify({"error": "Ese sistema no tiene panel"}), 404
+    url, clave = _url_sistema(sistema), _claves().get(sistema)
+    if not url or not clave:
+        return jsonify({"error": "Falta la clave de ese sistema en Central"}), 409
+    try:
+        r = requests.post(url + RUTA_ACCESO.get(sistema, "/api/central/superadmin-acceso"), timeout=12, json={},
+                          headers={"X-Firztnet-Clave": clave, "User-Agent": "FirztnetCentral"})
+        datos = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+    except Exception:  # noqa: BLE001
+        return jsonify({"error": "No se pudo contactar con su sistema"}), 502
+    if r.status_code in (404, 405) and not datos.get("error"):
+        return jsonify({"error": "Su sistema aún no tiene la versión que se abre desde Central", "url": url}), 502
+    ruta = datos.get("ruta") if isinstance(datos, dict) else None
+    if r.status_code != 200 or not isinstance(ruta, str) or not ruta.startswith("/"):
+        return jsonify({"error": (datos.get("error") or datos.get("detail") if isinstance(datos, dict) else None) or f"Su sistema respondió con un error ({r.status_code})", "url": url}), 502
+    return jsonify({"url": url + ruta, "direccion": url})
