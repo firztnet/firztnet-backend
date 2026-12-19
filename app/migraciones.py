@@ -68,6 +68,7 @@ COLUMNAS_NUEVAS = {
         ("telefono_bizum", "VARCHAR(20)"),
         ("visitas_vistas_hasta", "DATETIME"),
         ("precios_modulos_json", "TEXT"),
+        ("impago_json", "TEXT"),
     ],
     # Firztnet Central: vigilancia automática de las webs de los clientes
     "sistemas_vigilados": [
@@ -84,6 +85,9 @@ COLUMNAS_NUEVAS = {
         ("aviso_cobro", "VARCHAR(10)"),
         ("ultima_copia", "VARCHAR(40)"),
         ("modulos_json", "TEXT"),
+        ("impago_exento", "BOOLEAN DEFAULT 0"),
+        ("aviso_impago", "VARCHAR(10)"),
+        ("suspendido_por_impago", "BOOLEAN DEFAULT 0"),
     ],
     "movimientos_financieros": [
         ("anulado", "BOOLEAN DEFAULT 0"),

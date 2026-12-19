@@ -497,6 +497,7 @@ class ConfiguracionNegocio(db.Model):
     # y en la pantalla Visitas web. Se guarda aquí (y no en el navegador) para que valga igual en el móvil y el ordenador.
     visitas_vistas_hasta = db.Column(db.DateTime, default=datetime.utcnow)
     precios_modulos_json = db.Column(db.Text)  # Central: precio general al mes de cada módulo extra {clave: céntimos}
+    impago_json = db.Column(db.Text)  # Central: suspensión automática por impago {activo, dias, aviso_dias}
 
     def to_dict(self):
         return {
@@ -1001,6 +1002,9 @@ class LocalCliente(db.Model):
     aviso_cobro = db.Column(db.String(10))  # renovación de la que ya te avisó el recordatorio de cobro
     ultima_copia = db.Column(db.String(40))  # última copia de seguridad de sus datos (si su sistema lo dice)
     modulos_json = db.Column(db.Text)  # módulos extra que le activas tú (p. ej. reseñas): solo sí/no, nunca sus datos
+    impago_exento = db.Column(db.Boolean, default=False)  # «no suspender nunca por impago»
+    aviso_impago = db.Column(db.String(10))  # renovación de la que ya se le avisó de la suspensión
+    suspendido_por_impago = db.Column(db.Boolean, default=False)  # lo suspendió Central sola: al pagar se reactiva sola
 
     __table_args__ = (db.UniqueConstraint("sistema", "slug", name="uq_local_sistema_slug"),)
 

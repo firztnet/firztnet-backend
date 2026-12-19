@@ -373,7 +373,8 @@ def registrar_cobro(local_id):
         if l.estado in ("prueba", "prueba_vencida"):
             l.estado = "activo"
         db.session.commit()
-    return jsonify({"ok": True, "venta_id": v.id, "sistema_actualizado": ok,
+        reactivar_tras_pago(l)
+    return jsonify({"ok": True, "venta_id": v.id, "sistema_actualizado": ok, "reactivado": bool(ok and getattr(l, "_reactivado", False)),
                     "renueva": dato if ok else None, "motivo": None if ok else dato}), 201
 
 
@@ -577,6 +578,7 @@ def cambiar_suspension(local_id):
     antes = l.estado
     l.estado = dato
     l.motivo_suspension = (motivo or "Suspendido desde Firztnet Central") if dato == "suspendido" else None
+    l.suspendido_por_impago = False
     if antes != dato:
         db.session.add(EventoCliente(local_id=l.id, tipo=dato, antes=antes))
     db.session.commit()
@@ -747,3 +749,220 @@ def abrir_panel_sistema(sistema):
     if r.status_code != 200 or not isinstance(ruta, str) or not ruta.startswith("/"):
         return jsonify({"error": (datos.get("error") or datos.get("detail") if isinstance(datos, dict) else None) or f"Su sistema respondió con un error ({r.status_code})", "url": url}), 502
     return jsonify({"url": url + ruta, "direccion": url})
+
+
+
+# ---------------- Suspensión automática por impago (20/12/2026) ----------------
+# Tú lo enciendes en «Cobros». Cada mañana a las 9:00, a los clientes activos con la cuota vencida hace más
+# de «dias» días se les suspende su sistema (la misma orden que el botón de «Suspensiones»). Unos días antes
+# («aviso_dias») se le avisa al cliente por correo (si tiene y está configurado Resend) y a ti por Telegram.
+# No se toca a: los que no pagan cuota, los marcados «no suspender nunca», los de sistemas que no se pueden
+# suspender desde aquí, ni a los que su sistema no ha mandado datos en 2 días (su fecha podría estar vieja).
+# Al apuntar su pago en Cobros, si lo había suspendido Central por esto, se reactiva solo.
+IMPAGO_INICIAL = {"activo": False, "dias": 10, "aviso_dias": 3}
+HORAS_DATOS_FRESCOS = 48
+
+
+def config_impago():
+    conf = ConfiguracionNegocio.query.first()
+    guardada = _json(conf.impago_json, None) if conf else None
+    c = dict(IMPAGO_INICIAL)
+    if isinstance(guardada, dict):
+        c.update({k: guardada[k] for k in IMPAGO_INICIAL if k in guardada})
+    c["activo"] = bool(c["activo"])
+    c["dias"] = max(1, min(90, int(c["dias"] or 10)))
+    c["aviso_dias"] = max(0, min(c["dias"], int(c["aviso_dias"] or 0)))
+    return c
+
+
+def _plan_impago(l, conf, hoy):
+    """Qué le toca a un cliente: None (no entra), o {atraso, suspende_el, accion, motivo_no}."""
+    from datetime import date
+    if l.estado != "activo" or not l.renueva:
+        return None
+    try:
+        vence = date.fromisoformat(l.renueva[:10])
+    except ValueError:
+        return None
+    atraso = (hoy - vence).days
+    if atraso <= 0:
+        return None
+    suspende_el = vence + timedelta(days=conf["dias"])
+    no = None
+    if l.impago_exento:
+        no = "Marcado «no suspender nunca»"
+    elif ingreso_mensual(l) <= 0:
+        no = "No tiene cuota apuntada"
+    elif l.sistema == "pos":
+        no = "El punto de venta ya se bloquea solo por impago (días de gracia de la tienda)"
+    elif l.sistema not in SISTEMAS_SUSPENDIBLES:
+        no = "Su sistema no se puede suspender desde Central"
+    elif (not l.sincronizado or (datetime.utcnow() - l.sincronizado).total_seconds() > HORAS_DATOS_FRESCOS * 3600):
+        no = "Su sistema no manda datos hace más de 2 días: revisa su fecha antes"
+    if no:
+        accion = "nada"
+    elif atraso >= conf["dias"]:
+        accion = "suspender"
+    elif atraso >= conf["dias"] - conf["aviso_dias"]:
+        accion = "avisar"
+    else:
+        accion = "esperar"
+    return {"atraso": atraso, "suspende_el": suspende_el.isoformat(), "accion": accion, "motivo_no": no}
+
+
+def _texto_aviso_impago(l, suspende_el):
+    conf = ConfiguracionNegocio.query.first()
+    nombre = (l.contacto_nombre or "").split(",")[0].split(" ")[0]
+    fecha = datetime.fromisoformat(l.renueva[:10]).strftime("%d/%m/%Y")
+    texto = (f"{'Hola ' + nombre + ',' if nombre else 'Hola,'} te escribimos de Firztnet: la cuota de tu sistema de "
+             f"{NOMBRE_SISTEMA.get(l.sistema, l.sistema)} ({l.nombre}) venció el {fecha}")
+    importe = ingreso_mensual(l)
+    if importe:
+        texto += f" ({_euros(importe)})"
+    texto += f". Si no está pagada antes del {datetime.fromisoformat(suspende_el).strftime('%d/%m/%Y')}, el sistema quedará suspendido hasta que se pague."
+    if conf and conf.telefono_bizum:
+        texto += f" Puedes pagarla por Bizum al {conf.telefono_bizum}."
+    return texto + " Si ya la has pagado, olvida este mensaje. ¡Gracias!"
+
+
+def _correo(destino, asunto, texto):
+    """Manda un correo con Resend. Devuelve True si salió. Nunca lanza."""
+    import os
+    import urllib.request
+    clave = os.environ.get("RESEND_API_KEY")
+    if not clave or not destino:
+        return False
+    conf = ConfiguracionNegocio.query.first()
+    remitente = os.environ.get("EMAIL_REMITENTE", "onboarding@resend.dev")
+    cuerpo = {"from": f"Firztnet <{remitente}>", "to": [destino], "reply_to": (conf.email if conf and conf.email else "contacto@firztnet.es"),
+              "subject": asunto, "text": texto}
+    peticion = urllib.request.Request("https://api.resend.com/emails", data=json.dumps(cuerpo).encode("utf-8"), method="POST",
+                                      headers={"Authorization": f"Bearer {clave}", "Content-Type": "application/json", "User-Agent": "Firztnet/1.0 (+https://firztnet.es)"})
+    try:
+        with urllib.request.urlopen(peticion, timeout=20) as r:
+            r.read()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def reactivar_tras_pago(l):
+    """Si Central lo suspendió por impago y ya ha pagado (su renovación vuelve a estar en el futuro), se reactiva."""
+    from app.models import EventoCliente
+    if l.estado != "suspendido" or not l.suspendido_por_impago:
+        return
+    ok, dato = ordenar_estado_al_sistema(l, "reactivar", "Cuota pagada")
+    if not ok:
+        return
+    antes = l.estado
+    l.estado = dato
+    l.motivo_suspension = None
+    l.suspendido_por_impago = False
+    l._reactivado = True
+    if antes != dato:
+        db.session.add(EventoCliente(local_id=l.id, tipo=dato, antes=antes))
+    db.session.commit()
+
+
+def lista_impagos():
+    from app.horario import hoy_madrid
+    conf, hoy = config_impago(), hoy_madrid()
+    filas = []
+    for l in LocalCliente.query.filter(LocalCliente.estado != "baja").all():
+        if l.estado == "suspendido" and l.suspendido_por_impago:
+            filas.append({"id": l.id, "nombre": l.nombre, "sistema": l.sistema, "renueva": l.renueva, "atraso": None,
+                          "suspende_el": None, "accion": "suspendido", "motivo_no": None, "exento": bool(l.impago_exento),
+                          "importe_cents": ingreso_mensual(l), "avisado": bool(l.aviso_impago and l.aviso_impago == l.renueva)})
+            continue
+        plan = _plan_impago(l, conf, hoy)
+        if plan:
+            filas.append({"id": l.id, "nombre": l.nombre, "sistema": l.sistema, "renueva": l.renueva, **plan, "exento": bool(l.impago_exento),
+                          "importe_cents": ingreso_mensual(l), "avisado": bool(l.aviso_impago and l.aviso_impago == l.renueva)})
+    orden = {"suspender": 0, "avisar": 1, "esperar": 2, "nada": 3, "suspendido": 4}
+    filas.sort(key=lambda f: (orden[f["accion"]], -(f["atraso"] or 0)))
+    return {"config": conf, "clientes": filas,
+            "exentos": [{"id": l.id, "nombre": l.nombre, "sistema": l.sistema} for l in LocalCliente.query.filter(LocalCliente.impago_exento.is_(True), LocalCliente.estado != "baja").all()]}
+
+
+@central_bp.get("/impagos")
+def ver_impagos():
+    return jsonify(lista_impagos())
+
+
+@central_bp.post("/impagos/config")
+def guardar_impagos():
+    data = request.get_json(silent=True) or {}
+    actual = config_impago()
+    try:
+        nueva = {"activo": bool(data.get("activo", actual["activo"])),
+                 "dias": int(data.get("dias", actual["dias"])), "aviso_dias": int(data.get("aviso_dias", actual["aviso_dias"]))}
+    except (TypeError, ValueError):
+        return jsonify({"error": "Los días tienen que ser un número"}), 400
+    if not 1 <= nueva["dias"] <= 90:
+        return jsonify({"error": "Los días de margen van de 1 a 90"}), 400
+    if not 0 <= nueva["aviso_dias"] <= nueva["dias"]:
+        return jsonify({"error": "El aviso tiene que ser antes de la suspensión"}), 400
+    conf = ConfiguracionNegocio.query.first()
+    if not conf:
+        conf = ConfiguracionNegocio()
+        db.session.add(conf)
+    conf.impago_json = json.dumps(nueva)
+    db.session.commit()
+    return jsonify(lista_impagos())
+
+
+@central_bp.post("/impagos/<int:local_id>/exento")
+def cambiar_exento(local_id):
+    l = LocalCliente.query.get_or_404(local_id)
+    l.impago_exento = bool((request.get_json(silent=True) or {}).get("exento"))
+    db.session.commit()
+    return jsonify(lista_impagos())
+
+
+def tarea_diaria_impagos():
+    """Cada mañana (9:00 Madrid): avisa y suspende según lo que pusiste en «Cobros». Apagado no hace nada."""
+    from app.horario import hoy_madrid
+    from app.models import EventoCliente
+    from app.notificaciones import enviar_telegram
+    conf, hoy = config_impago(), hoy_madrid()
+    if not conf["activo"]:
+        return []
+    suspendidos, avisados, fallos = [], [], []
+    for l in LocalCliente.query.filter(LocalCliente.estado == "activo").all():
+        plan = _plan_impago(l, conf, hoy)
+        if not plan:
+            continue
+        sistema = NOMBRE_SISTEMA.get(l.sistema, l.sistema)
+        if plan["accion"] == "suspender":
+            motivo = f"Cuota sin pagar desde el {datetime.fromisoformat(l.renueva[:10]).strftime('%d/%m/%Y')}"
+            ok, dato = ordenar_estado_al_sistema(l, "suspender", motivo)
+            if not ok:
+                fallos.append(f"• {l.nombre} ({sistema}): {dato}")
+                continue
+            antes = l.estado
+            l.estado = dato
+            l.motivo_suspension = motivo
+            l.suspendido_por_impago = True
+            if antes != dato:
+                db.session.add(EventoCliente(local_id=l.id, tipo=dato, antes=antes))
+            db.session.commit()
+            suspendidos.append(f"• {l.nombre} ({sistema}) — {plan['atraso']} días sin pagar")
+        elif plan["accion"] == "avisar" and l.aviso_impago != l.renueva:
+            por_correo = _correo(l.contacto_email, f"Tu cuota de Firztnet está pendiente · {l.nombre}", _texto_aviso_impago(l, plan["suspende_el"]))
+            l.aviso_impago = l.renueva
+            db.session.commit()
+            avisados.append(f"• {l.nombre} ({sistema}) — se suspende el {datetime.fromisoformat(plan['suspende_el']).strftime('%d/%m')}"
+                            + (" · avisado por correo" if por_correo else " · sin correo: avísale por WhatsApp desde Cobros"))
+    partes = []
+    if suspendidos:
+        partes.append("⛔ Suspendidos hoy por impago:\n" + "\n".join(suspendidos))
+    if avisados:
+        partes.append("⏳ Se suspenderán pronto si no pagan:\n" + "\n".join(avisados))
+    if fallos:
+        partes.append("⚠️ No se pudieron suspender:\n" + "\n".join(fallos))
+    if partes:
+        try:
+            enviar_telegram("\n\n".join(partes) + "\n\nAl apuntar su pago en Central → Cobros, se reactivan solos.")
+        except Exception:  # noqa: BLE001
+            pass
+    return suspendidos

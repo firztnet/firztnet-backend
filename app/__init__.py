@@ -330,8 +330,8 @@ def _programar_vigilancia(app):
 
     def _avisos_de_la_manana():
         with app.app_context():
-            from app.routes.central_extra import aviso_diario_cobros, aviso_diario_copias
-            for tarea in (aviso_diario_cobros, aviso_diario_copias):
+            from app.routes.central_extra import aviso_diario_cobros, aviso_diario_copias, tarea_diaria_impagos
+            for tarea in (aviso_diario_cobros, tarea_diaria_impagos, aviso_diario_copias):
                 try:
                     tarea()
                 except Exception as e:  # un aviso que falla nunca tumba el servidor
