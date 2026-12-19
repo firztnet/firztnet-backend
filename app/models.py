@@ -1338,3 +1338,20 @@ class CampusResumen(db.Model):
     fecha = db.Column(db.Date, nullable=False, unique=True)
     datos_json = db.Column(db.Text, nullable=False)
     creado = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class MensajeCentral(db.Model):
+    """Central → Mensajes (20/12/2026): lo que has mandado a tus clientes. «whatsapp»: a quién se lo abriste
+    (uno a uno); «aviso»: el comunicado publicado dentro de sus sistemas, con el número que le dio cada sistema
+    para poder retirarlo. No guarda nada de los clientes de tus clientes."""
+    __tablename__ = "mensajes_central"
+    id = db.Column(db.Integer, primary_key=True)
+    canal = db.Column(db.String(10), nullable=False)  # whatsapp | aviso
+    tipo = db.Column(db.String(30))  # plantilla (whatsapp) o aviso/novedad/mantenimiento (aviso)
+    titulo = db.Column(db.String(120))
+    texto = db.Column(db.Text, nullable=False, default="")
+    desde = db.Column(db.DateTime)
+    hasta = db.Column(db.DateTime)
+    destinos_json = db.Column(db.Text, nullable=False, default="[]")  # whatsapp: [local_id]; aviso: [{sistema, ok, id, error}]
+    retirado = db.Column(db.DateTime)
+    fecha = db.Column(db.DateTime, default=datetime.utcnow, index=True)

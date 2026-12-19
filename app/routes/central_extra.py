@@ -1054,9 +1054,11 @@ def alta_cliente():
         return jsonify({"error": "No se pudo contactar con su sistema: no se ha creado nada"}), 502
     if not isinstance(datos, dict):
         datos = {}
+    if r.status_code in (404, 405) and (not datos or datos.get("detail") in ("Not Found", "Method Not Allowed")):
+        datos = {}
     if "error" not in datos and isinstance(datos.get("detail"), str):  # Logística responde con «detail»
         datos["error"] = datos["detail"]
-    if r.status_code == 404 and not datos:
+    if r.status_code in (404, 405) and not datos:
         return jsonify({"error": "Su sistema aún no tiene la versión que permite dar de alta desde Central"}), 502
     if r.status_code not in (200, 201) or not datos.get("ok"):
         codigo = r.status_code if r.status_code in (400, 409) else 502
@@ -1070,3 +1072,187 @@ def alta_cliente():
     })
     respuesta.headers["Cache-Control"] = "no-store"
     return respuesta, 201
+
+
+
+# ---------------- Mensajes a tus clientes (20/12/2026) ----------------
+# Dos formas, una sección: «WhatsApp» (plantillas que se rellenan con los datos de cada cliente; se abren uno a
+# uno porque WhatsApp no deja mandar en masa gratis, y aquí se apunta a quién) y «Aviso en su sistema» (un
+# comunicado que sale dentro del panel de todos los clientes de los sistemas elegidos; cada sistema lo publica
+# con su clave en POST /api/central/comunicado y se retira con /api/central/comunicado/retirar).
+SISTEMAS_AVISO = ("peluquerias", "hosteleria", "talleres", "parking", "reformas", "logistica", "reciclaje", "finanzas")
+RUTA_COMUNICADO = {"logistica": "/central/comunicado"}  # el resto: /api/central/comunicado
+TIPOS_AVISO = ("aviso", "novedad", "mantenimiento")
+SIN_CADUCIDAD = ("reformas",)  # allí el comunicado no caduca solo: Central lo retira al pasar su fecha
+
+
+def _mensaje_dict(m, nombres=None):
+    destinos = _json(m.destinos_json, [])
+    d = {"id": m.id, "canal": m.canal, "tipo": m.tipo, "titulo": m.titulo, "texto": m.texto,
+         "desde": (m.desde.isoformat() + "Z") if m.desde else None, "hasta": (m.hasta.isoformat() + "Z") if m.hasta else None,
+         "retirado": (m.retirado.isoformat() + "Z") if m.retirado else None, "fecha": m.fecha.isoformat() + "Z"}
+    if m.canal == "whatsapp":
+        d["enviados"] = len(destinos)
+        d["clientes"] = [nombres.get(i, "Cliente eliminado") for i in destinos][:50] if nombres is not None else []
+    else:
+        d["sistemas"] = [{"sistema": x.get("sistema"), "nombre": NOMBRE_SISTEMA.get(x.get("sistema"), x.get("sistema")),
+                          "ok": bool(x.get("ok")), "error": x.get("error")} for x in destinos if isinstance(x, dict)]
+        d["vigente"] = bool(not m.retirado and m.hasta and m.hasta > datetime.utcnow() and any(x["ok"] for x in d["sistemas"]))
+    return d
+
+
+def retirar_avisos_caducados():
+    """Cada mañana a las 9:00: en los sistemas donde los avisos no caducan solos, se retiran
+    los que ya pasaron su fecha. En el resto desaparecen solos."""
+    from app.models import MensajeCentral
+    pendientes = MensajeCentral.query.filter(MensajeCentral.canal == "aviso", MensajeCentral.retirado.is_(None),
+                                             MensajeCentral.hasta < datetime.utcnow()).all()
+    for m in pendientes:
+        destinos = _json(m.destinos_json, [])
+        cambio = False
+        for x in destinos:
+            if x.get("sistema") in SIN_CADUCIDAD and x.get("ok") and not x.get("retirado"):
+                ok, _ = _llamar_sistema(x["sistema"], RUTA_COMUNICADO.get(x["sistema"], "/api/central/comunicado") + "/retirar", {"id": x.get("id")})
+                if ok:
+                    x["retirado"] = cambio = True
+        if cambio:
+            m.destinos_json = json.dumps(destinos)
+    db.session.commit()
+
+
+@central_bp.get("/mensajes")
+def ver_mensajes():
+    from app.models import MensajeCentral
+    from app.routes.central import _claves
+    claves = _claves()
+    nombres = {l.id: l.nombre for l in LocalCliente.query.all()}
+    historial = MensajeCentral.query.order_by(MensajeCentral.fecha.desc()).limit(60).all()
+    return jsonify({
+        "historial": [_mensaje_dict(m, nombres) for m in historial],
+        "sistemas": [{"sistema": s, "nombre": NOMBRE_SISTEMA.get(s, s), "listo": bool(_url_sistema(s) and claves.get(s))} for s in SISTEMAS_AVISO],
+    })
+
+
+@central_bp.post("/mensajes/whatsapp")
+@limiter.limit("120 per minute")
+def apuntar_whatsapp():
+    """Apunta que has abierto el WhatsApp de un cliente con ese mensaje. La primera vez crea la tanda; después
+    se le pasa su «id» para que todos los de la misma tanda queden juntos en el historial."""
+    from app.models import MensajeCentral
+    d = request.get_json(silent=True) or {}
+    l = LocalCliente.query.get(int(d.get("local_id") or 0)) if str(d.get("local_id") or "").isdigit() else None
+    if not l:
+        return jsonify({"error": "Ese cliente no existe"}), 404
+    m = MensajeCentral.query.get(int(d["id"])) if str(d.get("id") or "").isdigit() else None
+    if m is None or m.canal != "whatsapp":
+        texto = str(d.get("texto") or "").strip()[:4000]
+        if not texto:
+            return jsonify({"error": "El mensaje está vacío"}), 400
+        m = MensajeCentral(canal="whatsapp", tipo=str(d.get("plantilla") or "libre")[:30], titulo=str(d.get("titulo") or "")[:120] or None,
+                           texto=texto, destinos_json="[]")
+        db.session.add(m)
+    destinos = _json(m.destinos_json, [])
+    if l.id not in destinos:
+        destinos.append(l.id)
+    m.destinos_json = json.dumps(destinos)
+    db.session.commit()
+    return jsonify({"ok": True, "id": m.id, "enviados": len(destinos)})
+
+
+def _fecha_aviso(valor, nombre):
+    try:
+        f = datetime.fromisoformat(str(valor).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        raise ValueError(f"{nombre} no es válida")
+    if f.tzinfo:  # se guarda en UTC sin zona, como el resto de fechas de Central
+        f = (f - f.utcoffset()).replace(tzinfo=None)
+    return f
+
+
+def _llamar_sistema(sistema, ruta, cuerpo):
+    """(ok, datos) — nunca lanza."""
+    import requests
+    from app.routes.central import _claves
+    url, clave = _url_sistema(sistema), _claves().get(sistema)
+    if not url or not clave:
+        return False, {"error": "Falta la clave de ese sistema en Central"}
+    try:
+        r = requests.post(url + ruta, timeout=15, json=cuerpo, headers={"X-Firztnet-Clave": clave, "User-Agent": "FirztnetCentral"})
+        datos = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+    except Exception:  # noqa: BLE001
+        return False, {"error": "No se pudo contactar con su sistema"}
+    if not isinstance(datos, dict):
+        datos = {}
+    if r.status_code in (404, 405) and (not datos or datos.get("detail") in ("Not Found", "Method Not Allowed")):
+        return False, {"error": "Su sistema aún no tiene la versión que recibe avisos de Central"}
+    if "error" not in datos and isinstance(datos.get("detail"), str):
+        datos["error"] = datos["detail"]
+    if r.status_code not in (200, 201) or not datos.get("ok"):
+        return False, {"error": datos.get("error") or f"Su sistema respondió con un error ({r.status_code})"}
+    return True, datos
+
+
+@central_bp.post("/mensajes/aviso")
+@limiter.limit("20 per minute")
+def publicar_aviso():
+    from app.models import MensajeCentral
+    d = request.get_json(silent=True) or {}
+    tipo = d.get("tipo")
+    if tipo not in TIPOS_AVISO:
+        return jsonify({"error": "Elige si es un aviso, una novedad o un mantenimiento"}), 400
+    titulo = " ".join(str(d.get("titulo") or "").split())[:120]
+    texto = str(d.get("texto") or "").strip()[:1000]
+    if not titulo:
+        return jsonify({"error": "Escribe el título del aviso"}), 400
+    sistemas = [s for s in (d.get("sistemas") or []) if s in SISTEMAS_AVISO]
+    if not sistemas:
+        return jsonify({"error": "Elige al menos un sistema"}), 400
+    try:
+        hasta = _fecha_aviso(d.get("hasta"), "La fecha hasta la que se ve")
+        desde = _fecha_aviso(d.get("desde"), "La hora de inicio") if tipo == "mantenimiento" else None
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    if hasta <= datetime.utcnow():
+        return jsonify({"error": "Esa fecha ya ha pasado"}), 400
+    if desde and hasta <= desde:
+        return jsonify({"error": "El fin tiene que ser después del inicio"}), 400
+    cuerpo = {"tipo": tipo, "titulo": titulo, "texto": texto, "hasta": hasta.isoformat() + "Z",
+              "desde": (desde.isoformat() + "Z") if desde else None}
+    destinos = []
+    for s in sistemas:
+        ok, datos = _llamar_sistema(s, RUTA_COMUNICADO.get(s, "/api/central/comunicado"), cuerpo)
+        destinos.append({"sistema": s, "ok": ok, "id": datos.get("id") if ok else None, "error": None if ok else datos.get("error")})
+    if not any(x["ok"] for x in destinos):
+        return jsonify({"error": "No se ha publicado en ningún sistema", "sistemas": [
+            {"sistema": x["sistema"], "nombre": NOMBRE_SISTEMA.get(x["sistema"], x["sistema"]), "ok": False, "error": x["error"]} for x in destinos]}), 502
+    m = MensajeCentral(canal="aviso", tipo=tipo, titulo=titulo, texto=texto, desde=desde, hasta=hasta, destinos_json=json.dumps(destinos))
+    db.session.add(m)
+    db.session.commit()
+    return jsonify(_mensaje_dict(m)), 201
+
+
+@central_bp.post("/mensajes/<int:mensaje_id>/retirar")
+@limiter.limit("20 per minute")
+def retirar_aviso(mensaje_id):
+    from app.models import MensajeCentral
+    m = MensajeCentral.query.get_or_404(mensaje_id)
+    if m.canal != "aviso":
+        return jsonify({"error": "Un WhatsApp ya enviado no se puede retirar"}), 400
+    destinos = _json(m.destinos_json, [])
+    fallos = []
+    for x in destinos:
+        if not x.get("ok") or x.get("retirado"):
+            continue
+        ruta = RUTA_COMUNICADO.get(x["sistema"], "/api/central/comunicado") + "/retirar"
+        ok, datos = _llamar_sistema(x["sistema"], ruta, {"id": x.get("id")})
+        if ok:
+            x["retirado"] = True
+        else:
+            fallos.append(f"{NOMBRE_SISTEMA.get(x['sistema'], x['sistema'])}: {datos.get('error')}")
+    m.destinos_json = json.dumps(destinos)
+    if not fallos:
+        m.retirado = datetime.utcnow()
+    db.session.commit()
+    if fallos:
+        return jsonify({"error": "No se pudo retirar en " + "; ".join(fallos)}), 502
+    return jsonify(_mensaje_dict(m))
