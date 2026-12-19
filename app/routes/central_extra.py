@@ -966,3 +966,107 @@ def tarea_diaria_impagos():
         except Exception:  # noqa: BLE001
             pass
     return suspendidos
+
+
+# ====================== Nuevo cliente desde Central (20/12/2026) ======================
+# Un solo botón «Nuevo cliente»: eliges el sistema, rellenas sus datos y Central le pide a ese sistema que
+# lo dé de alta, igual que su superadministrador. El sistema genera la clave temporal del titular y la
+# devuelve una sola vez: Central la enseña y no la guarda (ni en la base ni en los registros).
+# En pocos segundos el sistema manda su lista y el cliente aparece en Central con su ficha.
+SISTEMAS_ALTA = ("peluquerias", "hosteleria", "talleres", "parking", "reformas", "logistica", "reciclaje", "finanzas")
+RUTA_ALTA = {"logistica": "/central/alta"}  # el resto: /api/central/alta
+# Datos propios de cada sistema que se pueden mandar en «opciones»
+OPCIONES_ALTA = {
+    "hosteleria": {"carta": ("vacia", "agora")},
+    "parking": {"plazas": int},
+    "reciclaje": {"barrio": str, "telefono2": str},
+    "finanzas": {"perfil": ("aut", "emp", "asa")},
+    "reformas": {"web": bool},
+}
+
+
+@central_bp.get("/alta/sistemas")
+def sistemas_para_alta():
+    from app.routes.central import NOMBRE_SISTEMA, _claves
+    claves = _claves()
+    return jsonify({"sistemas": [{"sistema": s, "nombre": NOMBRE_SISTEMA.get(s, s), "listo": bool(_url_sistema(s) and claves.get(s))}
+                                 for s in SISTEMAS_ALTA]})
+
+
+def _opciones_alta(sistema, datos):
+    salida = {}
+    for clave, tipo in OPCIONES_ALTA.get(sistema, {}).items():
+        v = datos.get(clave)
+        if v is None or v == "":
+            continue
+        if isinstance(tipo, tuple):
+            if v in tipo:
+                salida[clave] = v
+        elif tipo is int:
+            try:
+                salida[clave] = max(1, min(500, int(v)))
+            except (TypeError, ValueError):
+                pass
+        elif tipo is bool:
+            salida[clave] = v is True
+        else:
+            salida[clave] = str(v).strip()[:80]
+    return salida
+
+
+@central_bp.post("/alta")
+@limiter.limit("20 per minute")
+def alta_cliente():
+    import requests
+    from app.routes.central import NOMBRE_SISTEMA, _claves
+    d = request.get_json(silent=True) or {}
+    sistema = str(d.get("sistema") or "").strip().lower()
+    if sistema == "pos":
+        return jsonify({"error": "Las tiendas del Punto de venta se dan de alta en la sección «Punto de venta»"}), 400
+    if sistema not in SISTEMAS_ALTA:
+        return jsonify({"error": "Elige el sistema del cliente"}), 400
+    texto = lambda k, n: str(d.get(k) or "").strip()[:n]  # noqa: E731
+    slug, nombre, correo = texto("slug", 40).lower(), texto("nombre", 80), texto("titular_email", 160).lower()
+    if not nombre:
+        return jsonify({"error": "Escribe el nombre del negocio"}), 400
+    if not slug:
+        return jsonify({"error": "Escribe su dirección (el subdominio)"}), 400
+    if "@" not in correo:
+        return jsonify({"error": "Escribe el correo del titular: con él entra en su panel"}), 400
+    try:
+        dias = int(d.get("dias_prueba")) if d.get("dias_prueba") not in (None, "") else 30
+    except (TypeError, ValueError):
+        return jsonify({"error": "Los días de prueba tienen que ser un número"}), 400
+    url, clave = _url_sistema(sistema), _claves().get(sistema)
+    if not url or not clave:
+        return jsonify({"error": f"Falta la clave de {NOMBRE_SISTEMA.get(sistema, sistema)} en Central"}), 502
+    cuerpo = {
+        "slug": slug, "nombre": nombre, "titular_nombre": texto("titular_nombre", 80), "titular_email": correo,
+        "telefono": texto("telefono", 30), "dias_prueba": max(0, min(365, dias)), "cuota": texto("cuota", 12),
+        "razon_social": texto("razon_social", 120), "nif": texto("nif", 20), "notas": texto("notas", 1000),
+        "opciones": _opciones_alta(sistema, d.get("opciones") if isinstance(d.get("opciones"), dict) else {}),
+    }
+    try:
+        r = requests.post(url + RUTA_ALTA.get(sistema, "/api/central/alta"), timeout=25, json=cuerpo,
+                          headers={"X-Firztnet-Clave": clave, "User-Agent": "FirztnetCentral"})
+        datos = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+    except Exception:  # noqa: BLE001
+        return jsonify({"error": "No se pudo contactar con su sistema: no se ha creado nada"}), 502
+    if not isinstance(datos, dict):
+        datos = {}
+    if "error" not in datos and isinstance(datos.get("detail"), str):  # Logística responde con «detail»
+        datos["error"] = datos["detail"]
+    if r.status_code == 404 and not datos:
+        return jsonify({"error": "Su sistema aún no tiene la versión que permite dar de alta desde Central"}), 502
+    if r.status_code not in (200, 201) or not datos.get("ok"):
+        codigo = r.status_code if r.status_code in (400, 409) else 502
+        return jsonify({"error": datos.get("error") or f"Su sistema respondió con un error ({r.status_code}): no se ha creado nada"}), codigo
+    acceso = datos.get("acceso") if isinstance(datos.get("acceso"), dict) else {}
+    respuesta = jsonify({
+        "ok": True, "sistema": sistema, "nombre_sistema": NOMBRE_SISTEMA.get(sistema, sistema),
+        "slug": datos.get("slug") or slug, "nombre": datos.get("nombre") or nombre, "estado": datos.get("estado"),
+        "prueba_hasta": datos.get("prueba_hasta"), "direccion": datos.get("direccion") or "",
+        "acceso": {"usuario": acceso.get("usuario") or correo, "clave_temporal": acceso.get("clave_temporal") or "", "panel": acceso.get("panel") or ""},
+    })
+    respuesta.headers["Cache-Control"] = "no-store"
+    return respuesta, 201
