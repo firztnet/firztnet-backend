@@ -66,6 +66,8 @@ OBLIGATORIO = {
     "app/salud.py": [("def comprobar_todo", "Central: la vigilancia de los sistemas")],
     "app/routes/flota.py": [("flota_bp", "Flota")],
     "app/routes/pos.py": [("/entrada/parte", "Punto de venta: parte de cada tienda"), ("def licencia_de", "Punto de venta: licencias firmadas"), ("/rescate", "Punto de venta: código para contraseña olvidada")],
+    "app/routes/pos_pedidos.py": [("def pedir(", "Pedidos a domicilio: la web de los vecinos"), ("def sincronizar(", "Pedidos a domicilio: la tienda recibe los pedidos"), ("def reparto_entregar(", "Pedidos a domicilio: el repartidor entrega y cobra")],
+    "app/webpush.py": [("def enviar(", "Pedidos a domicilio: avisos en el móvil")],
 }
 
 

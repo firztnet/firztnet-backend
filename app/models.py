@@ -1355,3 +1355,90 @@ class MensajeCentral(db.Model):
     destinos_json = db.Column(db.Text, nullable=False, default="[]")  # whatsapp: [local_id]; aviso: [{sistema, ok, id, error}]
     retirado = db.Column(db.DateTime)
     fecha = db.Column(db.DateTime, default=datetime.utcnow, index=True)
+
+
+# ---------------- Punto de venta · «Pedidos a domicilio» (20/12/2026) ----------------
+# La web de pedidos de una tienda: los vecinos piden, la tienda prepara y su repartidor lo lleva y cobra en la puerta.
+# Del vecino se guarda solo lo necesario para su pedido (nombre, teléfono y dirección) y se borra a los 30 días de cerrarlo.
+
+class PosPedidosTienda(db.Model):
+    """Ajustes y catálogo de la web de pedidos de una tienda (los manda su punto de venta)."""
+    __tablename__ = "pos_pedidos_tienda"
+    id = db.Column(db.Integer, primary_key=True)
+    tienda_id = db.Column(db.Integer, db.ForeignKey("pos_tiendas.id"), unique=True, nullable=False)
+    ajustes_json = db.Column(db.Text, nullable=False, default="{}")
+    catalogo_json = db.Column(db.Text, nullable=False, default="[]")
+    catalogo_fecha = db.Column(db.DateTime)
+    seq = db.Column(db.Integer, nullable=False, default=0)        # último número de pedido
+    cambios = db.Column(db.Integer, nullable=False, default=0)    # contador: cada cambio de un pedido lo sube (el POS pide «desde»)
+
+
+class PosPedido(db.Model):
+    __tablename__ = "pos_pedidos"
+    id = db.Column(db.Integer, primary_key=True)
+    tienda_id = db.Column(db.Integer, db.ForeignKey("pos_tiendas.id"), nullable=False, index=True)
+    numero = db.Column(db.Integer, nullable=False)
+    estado = db.Column(db.String(12), nullable=False, default="nuevo")  # nuevo|aceptado|en_camino|listo|entregado|incidencia|rechazado|cancelado
+    cambio = db.Column(db.Integer, nullable=False, default=0, index=True)
+    entrega = db.Column(db.String(10), nullable=False, default="domicilio")  # domicilio | recoger
+    nombre = db.Column(db.String(80), nullable=False)
+    telefono = db.Column(db.String(20), nullable=False)
+    calle = db.Column(db.String(120))
+    vivienda = db.Column(db.String(8))      # piso | bajo | calle
+    portal = db.Column(db.String(12))
+    planta = db.Column(db.String(16))
+    puerta = db.Column(db.String(12))
+    escalera = db.Column(db.String(12))
+    nota = db.Column(db.String(200))
+    espera_portal = db.Column(db.Boolean, default=False)
+    lat = db.Column(db.Float)
+    lng = db.Column(db.Float)
+    dia = db.Column(db.Date)
+    franja = db.Column(db.String(11))       # «12:00-13:00»
+    pago = db.Column(db.String(10))         # efectivo | tarjeta | bizum
+    paga_con_cents = db.Column(db.Integer)
+    lineas_json = db.Column(db.Text, nullable=False, default="[]")
+    subtotal_cents = db.Column(db.Integer, default=0)
+    envio_cents = db.Column(db.Integer, default=0)
+    total_cents = db.Column(db.Integer, default=0)
+    total_final_cents = db.Column(db.Integer)   # tras pesar lo que va al peso (lo pone la tienda al preparar)
+    pago_final = db.Column(db.String(10))
+    motivo = db.Column(db.String(200))          # rechazo o incidencia
+    repartidor_id = db.Column(db.Integer, index=True)
+    venta_equipo = db.Column(db.Integer)       # el ordenador de la tienda que registra la venta (solo uno, aunque haya varias cajas)
+    seguimiento_hash = db.Column(db.String(64), index=True)
+    qr_token = db.Column(db.String(40), index=True)    # lo que lleva el QR de la etiqueta (la tienda lo imprime)
+    qr_codigo = db.Column(db.String(8))         # código corto impreso bajo el QR (por si la cámara no lee)
+    entrega_lat = db.Column(db.Float)
+    entrega_lng = db.Column(db.Float)
+    creado = db.Column(db.DateTime, default=datetime.utcnow, index=True)
+    aceptado_en = db.Column(db.DateTime)
+    salida_en = db.Column(db.DateTime)
+    cerrado_en = db.Column(db.DateTime)
+
+
+class PosRepartidor(db.Model):
+    """Un móvil de reparto de una tienda (el repartidor, o la titular para recibir avisos)."""
+    __tablename__ = "pos_repartidores"
+    id = db.Column(db.Integer, primary_key=True)
+    tienda_id = db.Column(db.Integer, db.ForeignKey("pos_tiendas.id"), nullable=False, index=True)
+    nombre = db.Column(db.String(60), nullable=False)
+    alta_hash = db.Column(db.String(64), index=True)    # código de alta de un solo uso (el QR que enseña el POS)
+    alta_caduca = db.Column(db.DateTime)
+    token_hash = db.Column(db.String(64), index=True)   # la llave de su móvil, una vez dado de alta
+    activo = db.Column(db.Boolean, default=True)
+    avisos = db.Column(db.Boolean, default=False)       # notificación en el móvil cuando entra un pedido
+    push_json = db.Column(db.Text)                      # suscripción de notificaciones de su navegador
+    en_servicio = db.Column(db.Boolean, default=False)
+    lat = db.Column(db.Float)
+    lng = db.Column(db.Float)
+    posicion_en = db.Column(db.DateTime)
+    creado = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class ClaveInterna(db.Model):
+    """Claves que genera el propio servidor la primera vez (p. ej. las de las notificaciones del móvil)."""
+    __tablename__ = "claves_internas"
+    id = db.Column(db.Integer, primary_key=True)
+    nombre = db.Column(db.String(40), unique=True, nullable=False)
+    valor = db.Column(db.Text, nullable=False)

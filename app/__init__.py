@@ -157,6 +157,7 @@ def create_app():
     from app.routes.mantenimientos import mantenimientos_bp
     from app.routes.flota import flota_bp
     from app.routes.pos import pos_bp
+    from app.routes.pos_pedidos import pedidos_bp
     from app.routes.central import central_bp
     from app.routes.propuestas import propuestas_bp
     # Ojo: «import app.routes...» aquí taparía la variable «app» (el servidor); por eso se importa así
@@ -192,6 +193,7 @@ def create_app():
     app.register_blueprint(mantenimientos_bp, url_prefix="/api/mantenimientos")
     app.register_blueprint(flota_bp, url_prefix="/api/flota")
     app.register_blueprint(pos_bp, url_prefix="/api/central/pos")
+    app.register_blueprint(pedidos_bp, url_prefix="/api/central/pos/entrada/pedidos")  # extra «Pedidos a domicilio»: tienda, vecinos y repartidores
     app.register_blueprint(central_bp, url_prefix="/api/central")
     app.register_blueprint(propuestas_bp, url_prefix="/api/propuestas")  # presupuestos de proyectos (webs, sistemas…)
 
