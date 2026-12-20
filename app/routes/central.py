@@ -263,9 +263,10 @@ MODULOS_EXTRA = {
     "ventas_movil": {"nombre": "Ventas en el móvil", "detalle": "El titular ve desde su móvil lo que vende la tienda: ventas, ganancia, caja, horas y productos, "
                      "de hoy y de cualquier día, actualizado cada 10 minutos y al cerrar caja",
                      "sistemas": ("pos",)},
-    "pedidos": {"nombre": "Pedidos a domicilio", "detalle": "Web de pedidos para los vecinos del barrio: la tienda los recibe al momento en su punto de venta, "
-                "imprime la etiqueta con QR y su repartidor los lleva con el GPS y los cobra en la puerta (efectivo, datáfono o Bizum)",
-                "sistemas": ("pos",)},
+    "pedidos": {"nombre": "Pedidos a domicilio", "detalle": "Web de pedidos para sus clientes: el negocio los recibe al momento (la tienda en su punto de venta, "
+                "el bar en su panel y en cocina), imprime la etiqueta con QR y su repartidor los lleva con el GPS y los cobra en la puerta "
+                "(efectivo, datáfono o Bizum). En hostelería también «para recoger en el local»",
+                "sistemas": ("pos", "hosteleria")},
 }
 
 
