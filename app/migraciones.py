@@ -97,6 +97,15 @@ COLUMNAS_NUEVAS = {
     "pos_pedidos": [
         ("paga_justo", "BOOLEAN"),
         ("verificado_en", "TIMESTAMP"),
+        ("codigo_entrega", "VARCHAR(4)"),
+        ("sin_codigo", "VARCHAR(120)"),
+        ("devuelto_en", "TIMESTAMP"),
+        ("liquidado_en", "TIMESTAMP"),
+        ("portal_en", "TIMESTAMP"),
+        ("salida_id", "INTEGER"),
+    ],
+    "pos_repartidores": [
+        ("fin_turno_en", "TIMESTAMP"),
     ],
     "pos_tiendas": [
         ("codigo_cifrado", "TEXT"),

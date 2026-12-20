@@ -1399,6 +1399,12 @@ class PosPedido(db.Model):
     paga_con_cents = db.Column(db.Integer)
     paga_justo = db.Column(db.Boolean)          # en efectivo: pagará el importe exacto
     verificado_en = db.Column(db.DateTime)      # el repartidor escaneó la etiqueta de la bolsa
+    codigo_entrega = db.Column(db.String(4))    # lo ve solo el vecino; el repartidor lo teclea al entregar
+    sin_codigo = db.Column(db.String(120))      # entregado sin el código: por qué
+    devuelto_en = db.Column(db.DateTime)        # tras una incidencia, la bolsa ha vuelto a la tienda
+    liquidado_en = db.Column(db.DateTime)       # el efectivo de este pedido ya se entregó en la caja (cierre de turno)
+    portal_en = db.Column(db.DateTime)          # «estoy en el portal» (lo ve el vecino)
+    salida_id = db.Column(db.Integer)
     lineas_json = db.Column(db.Text, nullable=False, default="[]")
     subtotal_cents = db.Column(db.Integer, default=0)
     envio_cents = db.Column(db.Integer, default=0)
@@ -1435,7 +1441,37 @@ class PosRepartidor(db.Model):
     lat = db.Column(db.Float)
     lng = db.Column(db.Float)
     posicion_en = db.Column(db.DateTime)
+    fin_turno_en = db.Column(db.DateTime)       # ha pulsado «Terminar turno»: la tienda tiene que recibir su dinero
     creado = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class PosSalida(db.Model):
+    """Una orden de salida: el fondo de cambio que la tienda le da al repartidor."""
+    __tablename__ = "pos_salidas"
+    id = db.Column(db.Integer, primary_key=True)
+    tienda_id = db.Column(db.Integer, db.ForeignKey("pos_tiendas.id"), nullable=False, index=True)
+    repartidor_id = db.Column(db.Integer, nullable=False, index=True)
+    creado = db.Column(db.DateTime, default=datetime.utcnow)
+    fondo_cents = db.Column(db.Integer, nullable=False, default=0)
+    paquetes = db.Column(db.Integer, nullable=False, default=0)
+    liquidado_en = db.Column(db.DateTime)
+
+
+class PosLiquidacion(db.Model):
+    """Cierre de turno de un repartidor: lo que tenía que entregar y lo que entregó (solo cifras, se guarda siempre)."""
+    __tablename__ = "pos_liquidaciones"
+    id = db.Column(db.Integer, primary_key=True)
+    tienda_id = db.Column(db.Integer, db.ForeignKey("pos_tiendas.id"), nullable=False, index=True)
+    repartidor_id = db.Column(db.Integer, nullable=False, index=True)
+    creado = db.Column(db.DateTime, default=datetime.utcnow)
+    fondo_cents = db.Column(db.Integer, default=0)
+    efectivo_cents = db.Column(db.Integer, default=0)
+    esperado_cents = db.Column(db.Integer, default=0)
+    recibido_cents = db.Column(db.Integer, default=0)
+    entregas = db.Column(db.Integer, default=0)
+    incidencias = db.Column(db.Integer, default=0)
+    perdidos = db.Column(db.Integer, default=0)
+    detalle_json = db.Column(db.Text, default="[]")
 
 
 class ClaveInterna(db.Model):

@@ -17,19 +17,19 @@ import json
 import re
 import secrets
 import threading
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from flask import Blueprint, current_app, jsonify, request
 
 from app import db, limiter
-from app.models import LocalCliente, PosPedido, PosPedidosTienda, PosRepartidor, PosTienda
+from app.models import LocalCliente, PosLiquidacion, PosPedido, PosPedidosTienda, PosRepartidor, PosSalida, PosTienda
 
 pedidos_bp = Blueprint("pos_pedidos", __name__)
 
 MADRID = ZoneInfo("Europe/Madrid")
 ESTADOS_ABIERTOS = ("nuevo", "aceptado", "en_camino", "listo")
-ESTADOS_CERRADOS = ("entregado", "incidencia", "rechazado", "cancelado")
+ESTADOS_CERRADOS = ("entregado", "incidencia", "rechazado", "cancelado", "perdido")
 DIAS_GUARDAR = 30
 MAX_CATALOGO = 2_500_000
 MAX_LINEAS = 80
@@ -53,6 +53,7 @@ AJUSTES_BASE = {
     "margen_min": 30,           # minutos mínimos antes de que empiece una franja para poder elegirla
     "pagos": ["efectivo", "tarjeta"],
     "recoger": True,            # permitir «recoger en tienda»
+    "pago_repartidor": 0.0,     # € que cobra el repartidor por cada entrega (0 = no se calcula)
 }
 
 
@@ -219,6 +220,8 @@ def pedido_tienda(p, repartidores=None):
         "dia": p.dia.isoformat() if p.dia else None, "franja": p.franja,
         "pago": p.pago, "paga_con": (p.paga_con_cents or 0) / 100 if p.paga_con_cents else None,
         "paga_justo": bool(p.paga_justo), "verificado_en": _iso(p.verificado_en),
+        "codigo_entrega": p.codigo_entrega, "sin_codigo": p.sin_codigo, "devuelto_en": _iso(p.devuelto_en),
+        "liquidado_en": _iso(p.liquidado_en), "portal_en": _iso(p.portal_en),
         "lineas": _lineas(p), "subtotal": (p.subtotal_cents or 0) / 100, "envio": (p.envio_cents or 0) / 100,
         "total": (p.total_cents or 0) / 100,
         "total_final": (p.total_final_cents / 100) if p.total_final_cents is not None else None,
@@ -238,7 +241,8 @@ def pedido_reparto(p):
         "escalera": p.escalera, "nota": p.nota, "espera_portal": bool(p.espera_portal), "direccion": _direccion_texto(p),
         "lat": p.lat, "lng": p.lng, "dia": p.dia.isoformat() if p.dia else None, "franja": p.franja,
         "pago": p.pago, "paga_con": (p.paga_con_cents or 0) / 100 if p.paga_con_cents else None,
-        "paga_justo": bool(p.paga_justo), "verificado": bool(p.verificado_en),
+        "paga_justo": bool(p.paga_justo), "verificado": bool(p.verificado_en), "portal_en": _iso(p.portal_en),
+        "pide_codigo": bool(p.codigo_entrega),
         "total": (total or 0) / 100, "bultos": len(_lineas(p)), "salida_en": _iso(p.salida_en),
     }
 
@@ -293,6 +297,86 @@ def _avisar_uno(r, datos):
     threading.Thread(target=_en_segundo_plano, daemon=True).start()
 
 
+def _metros(lat1, lng1, lat2, lng2):
+    import math
+    r = 6371000
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def _total(p):
+    return (p.total_final_cents if p.total_final_cents is not None else p.total_cents) or 0
+
+
+def _puntual(p):
+    """¿Se entregó antes de que acabara la hora que eligió el vecino? (None si no se sabe)"""
+    if p.estado != "entregado" or not p.dia or not p.franja or not p.cerrado_en:
+        return None
+    try:
+        hh, mm = p.franja.split("-")[1].split(":")
+        fin = datetime.combine(p.dia, time(int(hh), int(mm)), tzinfo=MADRID).astimezone(timezone.utc).replace(tzinfo=None)
+    except (ValueError, IndexError):
+        return None
+    return p.cerrado_en <= fin + timedelta(minutes=5)
+
+
+def _desde(periodo):
+    """Inicio (UTC) de «hoy», «semana» (7 días) o «mes» (30 días) en hora de Madrid."""
+    hoy = datetime.combine(_ahora().date(), time(0, 0), tzinfo=MADRID)
+    dias = {"semana": 6, "mes": 29}.get(periodo, 0)
+    return (hoy - timedelta(days=dias)).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _caja_repartidor(t, r):
+    """Lo que el repartidor tiene que entregar en la tienda: fondo de cambio + efectivo cobrado, al detalle."""
+    lineas, fondo, efectivo = [], 0, 0
+    for s in PosSalida.query.filter_by(tienda_id=t.id, repartidor_id=r.id, liquidado_en=None).order_by(PosSalida.creado).all():
+        if s.fondo_cents:
+            fondo += s.fondo_cents
+            lineas.append({"tipo": "fondo", "hora": _iso(s.creado), "cents": s.fondo_cents, "paquetes": s.paquetes})
+    for p in PosPedido.query.filter(PosPedido.tienda_id == t.id, PosPedido.repartidor_id == r.id, PosPedido.estado == "entregado",
+                                    PosPedido.liquidado_en.is_(None)).order_by(PosPedido.cerrado_en).all():
+        efectivo_p = _total(p) if (p.pago_final or p.pago) == "efectivo" else 0
+        efectivo += efectivo_p
+        lineas.append({"tipo": "pedido", "numero": p.numero, "hora": _iso(p.cerrado_en), "pago": p.pago_final or p.pago,
+                       "cents": efectivo_p, "direccion": f"{p.calle or ''} {p.portal or ''}".strip()})
+    sin_devolver = [p.numero for p in PosPedido.query.filter(PosPedido.tienda_id == t.id, PosPedido.repartidor_id == r.id,
+                                                              PosPedido.estado == "incidencia", PosPedido.devuelto_en.is_(None)).all()]
+    return {"fondo": fondo, "efectivo": efectivo, "total": fondo + efectivo, "lineas": lineas, "sin_devolver": sin_devolver}
+
+
+def _estadisticas(t, r, periodo, con_ventas):
+    desde = _desde(periodo)
+    lista = PosPedido.query.filter(PosPedido.tienda_id == t.id, PosPedido.repartidor_id == r.id,
+                                   PosPedido.estado.in_(("entregado", "incidencia", "perdido")),
+                                   PosPedido.cerrado_en >= desde).order_by(PosPedido.cerrado_en.desc()).all()
+    ent = [p for p in lista if p.estado == "entregado"]
+    inc = [p for p in lista if p.estado == "incidencia"]
+    puntual = [_puntual(p) for p in ent]
+    con_hora = [x for x in puntual if x is not None]
+    tiempos = [(p.cerrado_en - p.salida_en).total_seconds() / 60 for p in ent if p.salida_en and p.cerrado_en and p.cerrado_en > p.salida_en]
+    aj = _ajustes(_registro(t))
+    datos = {
+        "periodo": periodo, "entregados": len(ent), "incidencias": len(inc) + len([p for p in lista if p.estado == "perdido"]),
+        "devueltos": len([p for p in inc if p.devuelto_en]), "sin_devolver": len([p for p in inc if not p.devuelto_en]),
+        "perdidos": len([p for p in lista if p.estado == "perdido"]),
+        "puntualidad": round(100 * sum(con_hora) / len(con_hora)) if con_hora else None,
+        "minutos_medio": round(sum(tiempos) / len(tiempos)) if tiempos else None,
+        "sin_codigo": len([p for p in ent if p.sin_codigo]),
+        "tarifa": aj.get("pago_repartidor") or 0, "ganado": round(len(ent) * (aj.get("pago_repartidor") or 0), 2),
+    }
+    if con_ventas:   # solo para la titular
+        datos["ventas"] = {k: sum(_total(p) for p in ent if (p.pago_final or p.pago) == k) / 100 for k in PAGOS}
+        datos["entregas"] = [{"numero": p.numero, "estado": p.estado, "hora": _iso(p.cerrado_en), "pago": p.pago_final or p.pago,
+                              "total": _total(p) / 100, "puntual": _puntual(p), "sin_codigo": p.sin_codigo, "motivo": p.motivo,
+                              "devuelto": bool(p.devuelto_en), "direccion": f"{p.calle or ''} {p.portal or ''}".strip(),
+                              "minutos": round((p.cerrado_en - p.salida_en).total_seconds() / 60) if p.salida_en and p.cerrado_en else None}
+                             for p in lista]
+    return datos
+
+
 def _limpiar_viejos(t):
     """Datos del vecino: fuera a los 30 días de cerrar el pedido."""
     limite = datetime.utcnow() - timedelta(days=DIAS_GUARDAR)
@@ -336,7 +420,7 @@ def recibir_catalogo():
         for k, largo in (("mensaje", 200), ("localidad", 80), ("direccion", 120), ("telefono", 20)):
             if k in a:
                 aj[k] = _texto(a[k], largo)
-        for k, tope in (("minimo", 500), ("envio", 50), ("gratis_desde", 1000)):
+        for k, tope in (("minimo", 500), ("envio", 50), ("gratis_desde", 1000), ("pago_repartidor", 20)):
             if k in a:
                 try:
                     aj[k] = max(0.0, min(float(a[k]), tope))
@@ -413,7 +497,8 @@ def sincronizar():
         "repartidores": [{"id": r.id, "nombre": r.nombre, "activo": r.activo, "dado_de_alta": bool(r.token_hash),
                           "avisos": bool(r.avisos and r.push_json), "en_servicio": bool(r.en_servicio),
                           "posicion_en": _iso(r.posicion_en),
-                          "lat": r.lat if r.en_servicio else None, "lng": r.lng if r.en_servicio else None}
+                          "lat": r.lat if r.en_servicio else None, "lng": r.lng if r.en_servicio else None,
+                          "fin_turno_en": _iso(r.fin_turno_en), "a_devolver": _caja_repartidor(t, r)["total"] / 100}
                          for r in reps.values() if r.activo],
         "catalogo_fecha": _iso(rec.catalogo_fecha), "ajustes": _ajustes(rec),
     })
@@ -502,9 +587,19 @@ def accion_tienda():
         db.session.commit()
         return jsonify({"ok": True})
     elif accion == "volver":   # vuelve a la tienda (no estaba el vecino…): se puede volver a sacar
-        if p.estado not in ("en_camino", "incidencia", "listo"):
+        if p.estado not in ("en_camino", "incidencia", "listo", "perdido"):
             return jsonify({"error": "Este pedido no se puede devolver a la tienda"}), 409
         p.estado, p.repartidor_id, p.salida_en, p.cerrado_en, p.verificado_en = "aceptado", None, None, None, None
+        p.devuelto_en, p.portal_en, p.motivo = None, None, None
+    elif accion == "devuelto":   # la bolsa de una incidencia ha vuelto a la tienda (no se vuelve a sacar)
+        if p.estado not in ("incidencia", "perdido"):
+            return jsonify({"error": "Solo se marcan como devueltos los pedidos no entregados"}), 409
+        p.estado, p.devuelto_en = "incidencia", ahora
+    elif accion == "perdido":   # la bolsa no ha vuelto
+        if p.estado not in ("incidencia", "en_camino"):
+            return jsonify({"error": "Solo puede perderse un pedido en reparto o no entregado"}), 409
+        p.estado, p.cerrado_en = "perdido", p.cerrado_en or ahora
+        p.motivo = p.motivo or _texto(data.get("motivo"), 200) or "La bolsa no ha vuelto a la tienda"
     else:
         return jsonify({"error": "Acción no válida"}), 400
     _tocar(rec, p)
@@ -532,19 +627,93 @@ def dar_salida():
         return jsonify({"error": f"{r.nombre} aún no ha escaneado: " + ", ".join(f"#{n:04d}" for n in sin), "sin_escanear": sin}), 409
     rec = _registro(t)
     ahora = datetime.utcnow()
+    try:
+        fondo = max(0, min(_cents(data.get("fondo") or 0), 50000))
+    except (TypeError, ValueError):
+        fondo = 0
+    salida = PosSalida(tienda_id=t.id, repartidor_id=r.id, fondo_cents=fondo, paquetes=len(suyos))
+    db.session.add(salida)
+    db.session.flush()
     for p in suyos:
+        p.salida_id = salida.id
         p.estado, p.salida_en = "en_camino", ahora
         p.verificado_en = p.verificado_en or ahora
         _tocar(rec, p)
     r.en_servicio = True
     db.session.commit()
     if r.avisos and r.push_json:
-        cobrar = sum((p.total_final_cents if p.total_final_cents is not None else p.total_cents) or 0 for p in suyos) / 100
         _avisar_uno(r, {"titulo": f"🚦 ¡Salida! {len(suyos)} paquete{'s' if len(suyos) != 1 else ''}",
-                        "texto": f"Total a cobrar {cobrar:.2f} €. Abre la app para ver la ruta.".replace(".", ",", 1),
+                        "texto": "Abre la app para ver la ruta y lo que cobras en cada casa.",
                         "url": "/reparto", "tag": "salida"})
     reps = _repartidores_dict(t)
     return jsonify({"ok": True, "pedidos": [pedido_tienda(p, reps) for p in suyos], "cursor": rec.cambios})
+
+
+@pedidos_bp.post("/informe")
+@limiter.limit("600 per hour")
+def informe_repartidor():
+    """Ficha del repartidor para la titular: entregas, incidencias, perdidos, cobros, caja y cierres."""
+    t, error = _tienda_del_equipo()
+    if error:
+        return error
+    data = request.get_json(silent=True) or {}
+    rid = data.get("repartidor_id")
+    r = PosRepartidor.query.filter_by(id=int(rid) if str(rid or "").isdigit() else 0, tienda_id=t.id).first()
+    if not r:
+        return jsonify({"error": "Ese repartidor no existe"}), 404
+    periodo = data.get("periodo") if data.get("periodo") in ("hoy", "semana", "mes") else "hoy"
+    cierres = PosLiquidacion.query.filter_by(tienda_id=t.id, repartidor_id=r.id).order_by(PosLiquidacion.creado.desc()).limit(40).all()
+    db.session.commit()
+    return jsonify({
+        "repartidor": {"id": r.id, "nombre": r.nombre, "en_servicio": bool(r.en_servicio), "fin_turno_en": _iso(r.fin_turno_en)},
+        "estadisticas": _estadisticas(t, r, periodo, True), "caja": _caja_repartidor(t, r),
+        "cierres": [{"id": c.id, "fecha": _iso(c.creado), "entregas": c.entregas, "incidencias": c.incidencias, "perdidos": c.perdidos,
+                     "fondo": (c.fondo_cents or 0) / 100, "efectivo": (c.efectivo_cents or 0) / 100,
+                     "esperado": (c.esperado_cents or 0) / 100, "recibido": (c.recibido_cents or 0) / 100,
+                     "diferencia": ((c.recibido_cents or 0) - (c.esperado_cents or 0)) / 100} for c in cierres],
+    })
+
+
+@pedidos_bp.post("/liquidar")
+@limiter.limit("120 per hour")
+def liquidar_repartidor():
+    """Cierre de turno: la tienda recibe el dinero del repartidor y queda a cero."""
+    t, error = _tienda_del_equipo()
+    if error:
+        return error
+    data = request.get_json(silent=True) or {}
+    rid = data.get("repartidor_id")
+    r = PosRepartidor.query.filter_by(id=int(rid) if str(rid or "").isdigit() else 0, tienda_id=t.id).first()
+    if not r:
+        return jsonify({"error": "Ese repartidor no existe"}), 404
+    caja = _caja_repartidor(t, r)
+    try:
+        recibido = max(0, min(_cents(data.get("recibido")), 1000000)) if data.get("recibido") not in (None, "") else caja["total"]
+    except (TypeError, ValueError):
+        return jsonify({"error": "Importe recibido no válido"}), 400
+    ahora = datetime.utcnow()
+    rec = _registro(t)
+    entregas = 0
+    for p in PosPedido.query.filter(PosPedido.tienda_id == t.id, PosPedido.repartidor_id == r.id, PosPedido.estado == "entregado",
+                                    PosPedido.liquidado_en.is_(None)).all():
+        p.liquidado_en = ahora
+        entregas += 1
+        _tocar(rec, p)
+    for s in PosSalida.query.filter_by(tienda_id=t.id, repartidor_id=r.id, liquidado_en=None).all():
+        s.liquidado_en = ahora
+    hoy = _estadisticas(t, r, "hoy", False)
+    c = PosLiquidacion(tienda_id=t.id, repartidor_id=r.id, fondo_cents=caja["fondo"], efectivo_cents=caja["efectivo"],
+                       esperado_cents=caja["total"], recibido_cents=recibido, entregas=entregas,
+                       incidencias=hoy["incidencias"], perdidos=hoy["perdidos"],
+                       detalle_json=json.dumps([{k: v for k, v in l.items() if k != "direccion"} for l in caja["lineas"]]))
+    db.session.add(c)
+    r.fin_turno_en = None
+    db.session.commit()
+    return jsonify({"ok": True, "cierre": {"id": c.id, "esperado": caja["total"] / 100, "recibido": recibido / 100,
+                                          "diferencia": (recibido - caja["total"]) / 100, "entregas": entregas,
+                                          "sin_devolver": caja["sin_devolver"], "lineas": caja["lineas"],
+                                          "fondo": caja["fondo"] / 100, "efectivo": caja["efectivo"] / 100},
+                    "cursor": rec.cambios})
 
 
 @pedidos_bp.post("/repartidores")
@@ -739,6 +908,8 @@ def pedir(slug):
             p.paga_con_cents = con
     p.lineas_json = json.dumps(lineas, ensure_ascii=False)
     p.subtotal_cents, p.envio_cents, p.total_cents = subtotal, envio, subtotal + envio
+    if entrega == "domicilio":
+        p.codigo_entrega = f"{secrets.randbelow(10000):04d}"
     seguimiento = secrets.token_urlsafe(18)
     p.seguimiento_hash = _huella(seguimiento)
     rec.seq = (rec.seq or 0) + 1
@@ -767,8 +938,19 @@ def seguimiento(token):
     t = PosTienda.query.get(p.tienda_id)
     aj = _ajustes(_registro(t))
     db.session.commit()
+    datos = pedido_vecino(p)
+    if p.estado in ("nuevo", "aceptado", "listo", "en_camino"):
+        datos["codigo_entrega"] = p.codigo_entrega
+    if p.estado == "en_camino":
+        r = PosRepartidor.query.get(p.repartidor_id) if p.repartidor_id else None
+        if r:
+            datos["repartidor"] = (r.nombre or "").split(" ")[0]
+            datos["portal"] = bool(p.portal_en)
+            if r.en_servicio and r.lat is not None and p.lat is not None and r.posicion_en and r.posicion_en > datetime.utcnow() - timedelta(minutes=10):
+                metros = _metros(r.lat, r.lng, p.lat, p.lng)
+                datos["minutos"] = max(1, round(metros / 75))
     return jsonify({"negocio": t.nombre, "slug": t.slug, "telefono": aj["telefono"], "direccion_tienda": aj["direccion"],
-                    "pedido": pedido_vecino(p)})
+                    "pedido": datos})
 
 
 @pedidos_bp.post("/seguimiento/<token>/cancelar")
@@ -867,9 +1049,65 @@ def reparto_yo():
         "listos": [{"id": p.id, "numero": p.numero, "direccion": _direccion_texto(p), "franja": p.franja,
                     "dia": p.dia.isoformat() if p.dia else None} for p in listos],
         "nuevos": nuevos,
-        "hoy": [{"numero": p.numero, "total": ((p.total_final_cents if p.total_final_cents is not None else p.total_cents) or 0) / 100,
-                 "pago": p.pago_final or p.pago, "hora": _iso(p.cerrado_en), "estado": p.estado} for p in hechos],
+        "hoy": [{"numero": p.numero, "pago": p.pago_final or p.pago, "hora": _iso(p.cerrado_en), "estado": p.estado} for p in hechos],
+        "caja": _caja_repartidor(t, r), "resumen": _estadisticas(t, r, "hoy", False),
+        "fin_turno_en": _iso(r.fin_turno_en),
     })
+
+
+@pedidos_bp.post("/reparto/resumen")
+@limiter.limit("300 per hour")
+def reparto_resumen():
+    """«Mi resumen»: solo cuentas de entregas (nada de ventas de la tienda)."""
+    r = _repartidor()
+    if not r:
+        return _sin_repartidor()
+    periodo = (request.get_json(silent=True) or {}).get("periodo")
+    periodo = periodo if periodo in ("hoy", "semana", "mes") else "hoy"
+    t = PosTienda.query.get(r.tienda_id)
+    datos = _estadisticas(t, r, periodo, False)
+    cierres = PosLiquidacion.query.filter_by(tienda_id=t.id, repartidor_id=r.id).order_by(PosLiquidacion.creado.desc()).limit(10).all()
+    db.session.commit()
+    datos["cierres"] = [{"fecha": _iso(c.creado), "entregas": c.entregas, "entregado": (c.recibido_cents or 0) / 100,
+                         "diferencia": ((c.recibido_cents or 0) - (c.esperado_cents or 0)) / 100} for c in cierres]
+    return jsonify(datos)
+
+
+@pedidos_bp.post("/reparto/turno")
+@limiter.limit("60 per hour")
+def reparto_turno():
+    """«Terminar turno»: avisa a la tienda de que va a entregar el dinero."""
+    r = _repartidor()
+    if not r:
+        return _sin_repartidor()
+    data = request.get_json(silent=True) or {}
+    t = PosTienda.query.get(r.tienda_id)
+    if data.get("accion") == "cancelar":
+        r.fin_turno_en = None
+    else:
+        if PosPedido.query.filter_by(tienda_id=t.id, repartidor_id=r.id, estado="en_camino").count():
+            return jsonify({"error": "Aún llevas pedidos en ruta: entrégalos o márcalos como no entregados."}), 409
+        r.fin_turno_en, r.en_servicio, r.lat, r.lng = datetime.utcnow(), False, None, None
+    rec = _registro(t)
+    rec.cambios = (rec.cambios or 0) + 1   # que la tienda se entere al momento
+    db.session.commit()
+    return jsonify({"ok": True, "caja": _caja_repartidor(t, r)})
+
+
+@pedidos_bp.post("/reparto/portal")
+@limiter.limit("300 per hour")
+def reparto_portal():
+    """«Estoy en el portal»: el vecino lo ve en su pedido."""
+    r = _repartidor()
+    if not r:
+        return _sin_repartidor()
+    p = _pedido_mio(r, request.get_json(silent=True) or {})
+    if not p or p.estado != "en_camino":
+        return jsonify({"error": "Ese pedido no está en tu ruta"}), 404
+    p.portal_en = datetime.utcnow()
+    _tocar(_registro(PosTienda.query.get(r.tienda_id)), p)
+    db.session.commit()
+    return jsonify({"ok": True})
 
 
 @pedidos_bp.post("/reparto/coger")
@@ -940,6 +1178,16 @@ def reparto_entregar():
     if accion == "entregado":
         if data.get("pago") not in PAGOS:
             return jsonify({"error": "Elige cómo ha pagado"}), 400
+        if p.codigo_entrega:
+            codigo = re.sub(r"\D", "", str(data.get("codigo") or ""))
+            sin = _texto(data.get("sin_codigo"), 120)
+            if codigo:
+                if codigo != p.codigo_entrega:
+                    return jsonify({"error": "Ese código no es el del pedido. Pídeselo otra vez al cliente.", "codigo_mal": True}), 400
+            elif sin and len(sin) >= 3:
+                p.sin_codigo = sin
+            else:
+                return jsonify({"error": "Pide al cliente su código de entrega (lo tiene en su pedido)"}), 400
         p.estado, p.pago_final = "entregado", data["pago"]
     elif accion == "incidencia":
         motivo = _texto(data.get("motivo"), 200)
