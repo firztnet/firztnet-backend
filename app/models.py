@@ -1397,6 +1397,8 @@ class PosPedido(db.Model):
     franja = db.Column(db.String(11))       # «12:00-13:00»
     pago = db.Column(db.String(10))         # efectivo | tarjeta | bizum
     paga_con_cents = db.Column(db.Integer)
+    paga_justo = db.Column(db.Boolean)          # en efectivo: pagará el importe exacto
+    verificado_en = db.Column(db.DateTime)      # el repartidor escaneó la etiqueta de la bolsa
     lineas_json = db.Column(db.Text, nullable=False, default="[]")
     subtotal_cents = db.Column(db.Integer, default=0)
     envio_cents = db.Column(db.Integer, default=0)

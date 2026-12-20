@@ -218,6 +218,7 @@ def pedido_tienda(p, repartidores=None):
         "direccion": _direccion_texto(p), "lat": p.lat, "lng": p.lng,
         "dia": p.dia.isoformat() if p.dia else None, "franja": p.franja,
         "pago": p.pago, "paga_con": (p.paga_con_cents or 0) / 100 if p.paga_con_cents else None,
+        "paga_justo": bool(p.paga_justo), "verificado_en": _iso(p.verificado_en),
         "lineas": _lineas(p), "subtotal": (p.subtotal_cents or 0) / 100, "envio": (p.envio_cents or 0) / 100,
         "total": (p.total_cents or 0) / 100,
         "total_final": (p.total_final_cents / 100) if p.total_final_cents is not None else None,
@@ -237,6 +238,7 @@ def pedido_reparto(p):
         "escalera": p.escalera, "nota": p.nota, "espera_portal": bool(p.espera_portal), "direccion": _direccion_texto(p),
         "lat": p.lat, "lng": p.lng, "dia": p.dia.isoformat() if p.dia else None, "franja": p.franja,
         "pago": p.pago, "paga_con": (p.paga_con_cents or 0) / 100 if p.paga_con_cents else None,
+        "paga_justo": bool(p.paga_justo), "verificado": bool(p.verificado_en),
         "total": (total or 0) / 100, "bultos": len(_lineas(p)), "salida_en": _iso(p.salida_en),
     }
 
@@ -246,6 +248,7 @@ def pedido_vecino(p):
     return {
         "numero": p.numero, "estado": p.estado, "entrega": p.entrega, "direccion": _direccion_texto(p),
         "dia": p.dia.isoformat() if p.dia else None, "franja": p.franja, "pago": p.pago,
+        "paga_con": (p.paga_con_cents or 0) / 100 if p.paga_con_cents else None, "paga_justo": bool(p.paga_justo),
         "lineas": [{"n": l.get("n"), "q": l.get("q"), "u": l.get("u"), "kg": l.get("kg")} for l in _lineas(p)],
         "total": (total or 0) / 100, "envio": (p.envio_cents or 0) / 100, "pesado": p.total_final_cents is not None,
         "motivo": p.motivo if p.estado in ("rechazado", "incidencia") else None,
@@ -269,6 +272,24 @@ def _avisar_moviles(tienda_id, datos):
                 if not ok and motivo == "caducada":
                     r.push_json = None
             db.session.commit()
+    threading.Thread(target=_en_segundo_plano, daemon=True).start()
+
+
+def _avisar_uno(r, datos):
+    """Notificación a un repartidor concreto (en segundo plano)."""
+    app = current_app._get_current_object()
+    rid, suscripcion = r.id, r.push_json
+
+    def _en_segundo_plano():
+        from app import webpush
+        with app.app_context():
+            ok, motivo = webpush.enviar(suscripcion, datos)
+            if not ok and motivo == "caducada":
+                rep = PosRepartidor.query.get(rid)
+                if rep:
+                    rep.avisos, rep.push_json = False, None
+                    db.session.commit()
+
     threading.Thread(target=_en_segundo_plano, daemon=True).start()
 
 
@@ -391,7 +412,9 @@ def sincronizar():
         "pedidos": [pedido_tienda(p, reps) for p in cambiados],
         "repartidores": [{"id": r.id, "nombre": r.nombre, "activo": r.activo, "dado_de_alta": bool(r.token_hash),
                           "avisos": bool(r.avisos and r.push_json), "en_servicio": bool(r.en_servicio),
-                          "posicion_en": _iso(r.posicion_en)} for r in reps.values() if r.activo],
+                          "posicion_en": _iso(r.posicion_en),
+                          "lat": r.lat if r.en_servicio else None, "lng": r.lng if r.en_servicio else None}
+                         for r in reps.values() if r.activo],
         "catalogo_fecha": _iso(rec.catalogo_fecha), "ajustes": _ajustes(rec),
     })
 
@@ -434,8 +457,27 @@ def accion_tienda():
         p.lineas_json = json.dumps(lineas, ensure_ascii=False)
         sub = sum(round(l["pc"] * l.get("q_final", l["q"])) for l in lineas)
         p.total_final_cents = sub + (p.envio_cents or 0)
+    elif accion == "asignar":   # la titular pone el paquete en la ficha de un repartidor (o lo quita)
+        if p.estado not in ("aceptado", "listo"):
+            return jsonify({"error": "Solo se asignan pedidos preparándose o listos"}), 409
+        if p.entrega == "recoger":
+            return jsonify({"error": "Este pedido es para recoger en la tienda"}), 409
+        rid = data.get("repartidor_id")
+        if rid in (None, "", 0):
+            p.repartidor_id, p.verificado_en = None, None
+        else:
+            r = PosRepartidor.query.filter_by(id=int(rid) if str(rid).isdigit() else 0, tienda_id=t.id, activo=True).first()
+            if not r:
+                return jsonify({"error": "Ese repartidor no existe"}), 404
+            if p.repartidor_id != r.id:
+                p.verificado_en = None
+            p.repartidor_id, p.estado = r.id, "listo"
+            if r.avisos and r.push_json:
+                _avisar_uno(r, {"titulo": f"📦 Te han asignado el #{p.numero:04d}",
+                                "texto": f"{_direccion_texto(p)} · escanea la etiqueta de la bolsa", "url": "/reparto",
+                                "tag": f"asignado-{p.id}"})
     elif accion == "en_camino":
-        if p.estado not in ("aceptado", "nuevo"):
+        if p.estado not in ("aceptado", "nuevo", "listo"):
             return jsonify({"error": "Este pedido no se puede enviar ahora"}), 409
         p.estado, p.salida_en = "en_camino", ahora
     elif accion == "listo":
@@ -462,12 +504,47 @@ def accion_tienda():
     elif accion == "volver":   # vuelve a la tienda (no estaba el vecino…): se puede volver a sacar
         if p.estado not in ("en_camino", "incidencia", "listo"):
             return jsonify({"error": "Este pedido no se puede devolver a la tienda"}), 409
-        p.estado, p.repartidor_id, p.salida_en, p.cerrado_en = "aceptado", None, None, None
+        p.estado, p.repartidor_id, p.salida_en, p.cerrado_en, p.verificado_en = "aceptado", None, None, None, None
     else:
         return jsonify({"error": "Acción no válida"}), 400
     _tocar(rec, p)
     db.session.commit()
     return jsonify({"ok": True, "pedido": pedido_tienda(p, _repartidores_dict(t)), "cursor": rec.cambios})
+
+
+@pedidos_bp.post("/salida")
+@limiter.limit("300 per hour")
+def dar_salida():
+    """La tienda da la orden de salida: todos los paquetes confirmados de un repartidor pasan a «en camino»."""
+    t, error = _tienda_del_equipo()
+    if error:
+        return error
+    data = request.get_json(silent=True) or {}
+    rid = data.get("repartidor_id")
+    r = PosRepartidor.query.filter_by(id=int(rid) if str(rid or "").isdigit() else 0, tienda_id=t.id, activo=True).first()
+    if not r:
+        return jsonify({"error": "Ese repartidor no existe"}), 404
+    suyos = PosPedido.query.filter_by(tienda_id=t.id, repartidor_id=r.id, estado="listo").order_by(PosPedido.franja, PosPedido.numero).all()
+    if not suyos:
+        return jsonify({"error": f"{r.nombre} no tiene paquetes para salir"}), 409
+    sin = [p.numero for p in suyos if not p.verificado_en]
+    if sin and not data.get("forzar"):
+        return jsonify({"error": f"{r.nombre} aún no ha escaneado: " + ", ".join(f"#{n:04d}" for n in sin), "sin_escanear": sin}), 409
+    rec = _registro(t)
+    ahora = datetime.utcnow()
+    for p in suyos:
+        p.estado, p.salida_en = "en_camino", ahora
+        p.verificado_en = p.verificado_en or ahora
+        _tocar(rec, p)
+    r.en_servicio = True
+    db.session.commit()
+    if r.avisos and r.push_json:
+        cobrar = sum((p.total_final_cents if p.total_final_cents is not None else p.total_cents) or 0 for p in suyos) / 100
+        _avisar_uno(r, {"titulo": f"🚦 ¡Salida! {len(suyos)} paquete{'s' if len(suyos) != 1 else ''}",
+                        "texto": f"Total a cobrar {cobrar:.2f} €. Abre la app para ver la ruta.".replace(".", ",", 1),
+                        "url": "/reparto", "tag": "salida"})
+    reps = _repartidores_dict(t)
+    return jsonify({"ok": True, "pedidos": [pedido_tienda(p, reps) for p in suyos], "cursor": rec.cambios})
 
 
 @pedidos_bp.post("/repartidores")
@@ -648,12 +725,18 @@ def pedir(slug):
     if not pago:
         return jsonify({"error": "Elige cómo vas a pagar"}), 400
     p.pago = pago
-    if pago == "efectivo" and data.get("paga_con"):
-        con = _cents(data.get("paga_con"))
-        if 0 < con < subtotal + envio:
-            return jsonify({"error": "El billete con el que pagas no llega al total"}), 400
-        if con <= 100000:
-            p.paga_con_cents = con or None
+    if pago == "efectivo":
+        if data.get("paga_justo"):
+            p.paga_justo = True
+        else:
+            con = _cents(data.get("paga_con")) if data.get("paga_con") else 0
+            if not con:
+                return jsonify({"error": "Dinos si pagas el importe justo o con cuánto, para que el repartidor lleve el cambio"}), 400
+            if con < subtotal + envio:
+                return jsonify({"error": "Con ese dinero no llega al total del pedido"}), 400
+            if con > 50000:
+                return jsonify({"error": "El repartidor no puede llevar tanto cambio. Paga con un billete más pequeño o con tarjeta"}), 400
+            p.paga_con_cents = con
     p.lineas_json = json.dumps(lineas, ensure_ascii=False)
     p.subtotal_cents, p.envio_cents, p.total_cents = subtotal, envio, subtotal + envio
     seguimiento = secrets.token_urlsafe(18)
@@ -726,7 +809,7 @@ def reparto_alta():
     codigo = (request.get_json(silent=True) or {}).get("codigo") or ""
     r = PosRepartidor.query.filter_by(alta_hash=_huella(codigo), activo=True).first() if len(codigo) >= 20 else None
     if not r or not r.alta_caduca or r.alta_caduca < datetime.utcnow():
-        return jsonify({"error": "Este QR de alta ya no vale. Pide a la tienda uno nuevo (Pedidos → Repartidores)."}), 404
+        return jsonify({"error": "Este QR de alta ya no vale. Pide a la tienda uno nuevo."}), 404
     t = PosTienda.query.get(r.tienda_id)
     if not _modulo_activo(t):
         return jsonify({"error": "La tienda no tiene activos los pedidos a domicilio."}), 403
@@ -765,21 +848,27 @@ def reparto_yo():
     hoy = _ahora().date()
     mios = PosPedido.query.filter(PosPedido.tienda_id == t.id, PosPedido.repartidor_id == r.id,
                                   PosPedido.estado == "en_camino").order_by(PosPedido.franja, PosPedido.numero).all()
-    listos = PosPedido.query.filter(PosPedido.tienda_id == t.id, PosPedido.estado == "aceptado", PosPedido.entrega == "domicilio",
+    asignados = PosPedido.query.filter(PosPedido.tienda_id == t.id, PosPedido.repartidor_id == r.id,
+                                       PosPedido.estado == "listo").order_by(PosPedido.dia, PosPedido.franja, PosPedido.numero).all()
+    listos = PosPedido.query.filter(PosPedido.tienda_id == t.id, PosPedido.estado.in_(("aceptado", "listo")),
+                                    PosPedido.repartidor_id.is_(None), PosPedido.entrega == "domicilio",
                                     PosPedido.dia <= hoy + timedelta(days=1)).order_by(PosPedido.dia, PosPedido.franja, PosPedido.numero).limit(40).all()
     nuevos = PosPedido.query.filter_by(tienda_id=t.id, estado="nuevo").count()
-    hechos = PosPedido.query.filter(PosPedido.tienda_id == t.id, PosPedido.repartidor_id == r.id, PosPedido.estado == "entregado",
+    hechos = PosPedido.query.filter(PosPedido.tienda_id == t.id, PosPedido.repartidor_id == r.id,
+                                    PosPedido.estado.in_(("entregado", "incidencia")),
                                     PosPedido.cerrado_en >= datetime.utcnow() - timedelta(hours=18)).order_by(PosPedido.cerrado_en.desc()).all()
     db.session.commit()
     return jsonify({
-        "nombre": r.nombre, "negocio": t.nombre, "servicio": bool(r.en_servicio), "avisos": bool(r.avisos and r.push_json),
+        "id": r.id, "nombre": r.nombre, "negocio": t.nombre, "servicio": bool(r.en_servicio), "avisos": bool(r.avisos and r.push_json),
         "vapid": webpush.clave_publica(), "localidad": aj["localidad"], "direccion_tienda": aj["direccion"],
+        "telefono_tienda": aj.get("telefono") or "",
         "mios": [pedido_reparto(p) for p in mios],
+        "asignados": [pedido_reparto(p) for p in asignados],
         "listos": [{"id": p.id, "numero": p.numero, "direccion": _direccion_texto(p), "franja": p.franja,
                     "dia": p.dia.isoformat() if p.dia else None} for p in listos],
         "nuevos": nuevos,
         "hoy": [{"numero": p.numero, "total": ((p.total_final_cents if p.total_final_cents is not None else p.total_cents) or 0) / 100,
-                 "pago": p.pago_final or p.pago, "hora": _iso(p.cerrado_en)} for p in hechos],
+                 "pago": p.pago_final or p.pago, "hora": _iso(p.cerrado_en), "estado": p.estado} for p in hechos],
     })
 
 
@@ -808,17 +897,22 @@ def reparto_coger():
         return jsonify({"error": f"El pedido #{p.numero:04d} ya está cerrado ({p.estado})"}), 409
     if p.entrega == "recoger":
         return jsonify({"error": f"El pedido #{p.numero:04d} es para recoger en la tienda"}), 409
-    if p.estado == "en_camino" and p.repartidor_id not in (None, r.id):
+    if p.repartidor_id not in (None, r.id):
         otro = PosRepartidor.query.get(p.repartidor_id)
-        return jsonify({"error": f"El pedido #{p.numero:04d} ya lo lleva {otro.nombre if otro else 'otro repartidor'}"}), 409
-    ya = p.repartidor_id == r.id and p.estado == "en_camino"
-    p.repartidor_id, p.estado = r.id, "en_camino"
-    p.salida_en = p.salida_en or datetime.utcnow()
+        return jsonify({"error": f"El pedido #{p.numero:04d} es de {otro.nombre if otro else 'otro repartidor'}. Déjalo en la tienda."}), 409
+    if p.estado == "en_camino":
+        return jsonify({"ok": True, "ya_lo_tenias": True, "pedido": pedido_reparto(p)})
+    # Escanear = «este paquete lo tengo en la mano». La salida la da la tienda cuando todo cuadra.
+    ya = bool(p.verificado_en) and p.repartidor_id == r.id
+    p.repartidor_id, p.estado = r.id, "listo"
+    p.verificado_en = p.verificado_en or datetime.utcnow()
     r.en_servicio = True
     rec = _registro(PosTienda.query.get(r.tienda_id))
     _tocar(rec, p)
     db.session.commit()
-    return jsonify({"ok": True, "ya_lo_tenias": ya, "pedido": pedido_reparto(p)})
+    pendientes = PosPedido.query.filter(PosPedido.tienda_id == r.tienda_id, PosPedido.repartidor_id == r.id,
+                                        PosPedido.estado == "listo", PosPedido.verificado_en.is_(None)).count()
+    return jsonify({"ok": True, "ya_lo_tenias": ya, "pedido": pedido_reparto(p), "faltan": pendientes})
 
 
 def _pedido_mio(r, data):
@@ -838,6 +932,8 @@ def reparto_entregar():
     p = _pedido_mio(r, data)
     if not p:
         return jsonify({"error": "Ese pedido no está en tus repartos"}), 404
+    if p.estado == "listo":
+        return jsonify({"error": f"El pedido #{p.numero:04d} aún no tiene la salida de la tienda. Espera a que te la den."}), 409
     if p.estado != "en_camino":
         return jsonify({"error": f"El pedido #{p.numero:04d} ya está {p.estado}"}), 409
     accion = data.get("accion") or "entregado"
@@ -873,9 +969,9 @@ def reparto_soltar():
     if not r:
         return _sin_repartidor()
     p = _pedido_mio(r, request.get_json(silent=True) or {})
-    if not p or p.estado != "en_camino":
+    if not p or p.estado not in ("en_camino", "listo"):
         return jsonify({"error": "Ese pedido no está en tus repartos"}), 404
-    p.estado, p.repartidor_id, p.salida_en = "aceptado", None, None
+    p.estado, p.repartidor_id, p.salida_en, p.verificado_en = "listo", None, None, None
     rec = _registro(PosTienda.query.get(r.tienda_id))
     _tocar(rec, p)
     db.session.commit()

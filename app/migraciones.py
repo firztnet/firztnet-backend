@@ -94,6 +94,10 @@ COLUMNAS_NUEVAS = {
         ("motivo_anulacion", "VARCHAR(200)"),
         ("anula_a_id", "INTEGER"),
     ],
+    "pos_pedidos": [
+        ("paga_justo", "BOOLEAN"),
+        ("verificado_en", "TIMESTAMP"),
+    ],
     "pos_tiendas": [
         ("codigo_cifrado", "TEXT"),
         ("movil_hash", "VARCHAR(64)"),
