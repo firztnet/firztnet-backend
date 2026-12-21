@@ -315,11 +315,35 @@ def _url_sistema(sistema):
     return URLS_SISTEMAS.get(sistema)
 
 
+def _pago_tienda_pos(l, cuotas):
+    """El Punto de venta vive aquí mismo, en Central: la cuota de la tienda avanza los meses pagados
+    (igual que «Registrar pago» en su ficha, pero sin apuntar otra venta: ya la apunta «Cobros»).
+    La tienda recibe la licencia renovada en su próxima conexión (cada 10 minutos) y se le quita el aviso."""
+    from datetime import date
+    from app.models import PosTienda
+    from app.routes.pos import _sumar_meses, sincronizar_ficha
+    t = PosTienda.query.filter_by(slug=l.slug).first()
+    if not t or t.estado == "baja":
+        return False, "Esa tienda no existe o está dada de baja"
+    if t.modo != "cuota":
+        return False, "Esta tienda tiene licencia de pago único, no cuota: no hay renovación que adelantar"
+    hoy = date.today()
+    desde = t.pagado_hasta if (t.pagado_hasta and t.pagado_hasta >= hoy) else hoy
+    t.pagado_hasta = _sumar_meses(desde, cuotas)
+    if t.estado == "prueba":
+        t.estado = "activa"
+    sincronizar_ficha(t)
+    db.session.commit()
+    return True, t.pagado_hasta.isoformat()
+
+
 def avisar_pago_al_sistema(l, cuotas, importe, metodo):
     """Le dice al sistema del cliente que ha pagado, para que adelante su renovación él solo.
     Devuelve (True, nueva_fecha) o (False, motivo). Nunca lanza: si falla, el cobro ya está apuntado."""
     import requests
     from app.routes.central import _claves
+    if l.sistema == "pos":
+        return _pago_tienda_pos(l, cuotas)
     url, clave = _url_sistema(l.sistema), _claves().get(l.sistema)
     if not url or not clave:
         return False, "Ese sistema todavía no recibe los cobros desde aquí"
