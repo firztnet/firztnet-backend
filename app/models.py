@@ -1005,6 +1005,7 @@ class LocalCliente(db.Model):
     impago_exento = db.Column(db.Boolean, default=False)  # «no suspender nunca por impago»
     aviso_impago = db.Column(db.String(10))  # renovación de la que ya se le avisó de la suspensión
     suspendido_por_impago = db.Column(db.Boolean, default=False)  # lo suspendió Central sola: al pagar se reactiva sola
+    pago_sin_aplicar_json = db.Column(db.Text)  # cobro apuntado en «Ventas» que su sistema no recibió: {cuotas, importe, metodo, fecha, motivo}
 
     __table_args__ = (db.UniqueConstraint("sistema", "slug", name="uq_local_sistema_slug"),)
 

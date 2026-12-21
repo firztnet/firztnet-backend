@@ -88,6 +88,7 @@ COLUMNAS_NUEVAS = {
         ("impago_exento", "BOOLEAN DEFAULT 0"),
         ("aviso_impago", "VARCHAR(10)"),
         ("suspendido_por_impago", "BOOLEAN DEFAULT 0"),
+        ("pago_sin_aplicar_json", "TEXT"),
     ],
     "movimientos_financieros": [
         ("anulado", "BOOLEAN DEFAULT 0"),

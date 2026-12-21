@@ -282,7 +282,7 @@ def cobros_todos():
             "renueva": l.renueva, "dias": l.dias, "prueba_hasta": l.prueba_hasta, "motivo_suspension": l.motivo_suspension,
             "vencida": grupo == "deben" and l.estado != "suspendido", "importe_cents": importe,
             "contacto_nombre": l.contacto_nombre, "contacto_email": l.contacto_email, "contacto_telefono": l.contacto_telefono,
-            "texto": texto, "whatsapp": whatsapp,
+            "texto": texto, "whatsapp": whatsapp, "pago_sin_aplicar": _json(l.pago_sin_aplicar_json, None),
         })
     clientes.sort(key=lambda c: (c["dias"] is None, c["dias"] if c["dias"] is not None else 0, (c["nombre"] or "").lower()))
     deben = [c for c in clientes if c["grupo"] == "deben"]
@@ -359,6 +359,49 @@ def avisar_pago_al_sistema(l, cuotas, importe, metodo):
     return True, datos["renueva"]
 
 
+def _pago_aplicado(l, renueva):
+    """Su sistema ya ha adelantado la renovación: la ficha se pone al día ya (sin esperar a la siguiente lista)."""
+    from datetime import date
+    l.renueva = str(renueva)[:10]
+    try:
+        l.dias = (date.fromisoformat(l.renueva) - date.today()).days
+    except ValueError:
+        pass
+    l.renovacion_vencida = False
+    if l.estado in ("prueba", "prueba_vencida"):
+        l.estado = "activo"
+    l.pago_sin_aplicar_json = None
+    db.session.commit()
+    reactivar_tras_pago(l)
+
+
+@central_bp.post("/cobros/<int:local_id>/aplicar")
+def aplicar_cobro(local_id):
+    """El cobro ya está en «Ventas» pero su sistema no lo recibió (estaba caído, sin conexión…):
+    se le vuelve a mandar. No apunta otra venta."""
+    l = LocalCliente.query.get_or_404(local_id)
+    pendiente = _json(l.pago_sin_aplicar_json, None)
+    if not pendiente:
+        return jsonify({"error": "Este cliente no tiene ningún pago pendiente de aplicar"}), 400
+    ok, dato = avisar_pago_al_sistema(l, int(pendiente.get("cuotas") or 1), float(pendiente.get("importe") or 0), pendiente.get("metodo") or "")
+    if not ok:
+        pendiente["motivo"] = str(dato)[:200]
+        l.pago_sin_aplicar_json = json.dumps(pendiente, ensure_ascii=False)
+        db.session.commit()
+        return jsonify({"ok": False, "error": dato}), 502
+    _pago_aplicado(l, dato)
+    return jsonify({"ok": True, "renueva": dato, "reactivado": bool(getattr(l, "_reactivado", False))})
+
+
+@central_bp.post("/cobros/<int:local_id>/descartar-pendiente")
+def descartar_pago_pendiente(local_id):
+    """Ya lo has arreglado a mano en su panel: se quita la marca roja (la venta sigue en «Ventas»)."""
+    l = LocalCliente.query.get_or_404(local_id)
+    l.pago_sin_aplicar_json = None
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
 @central_bp.post("/cobros/<int:local_id>/registrar")
 def registrar_cobro(local_id):
     """Apunta que el cliente te ha pagado: queda como venta cobrada en «Ventas» y, si su sistema lo
@@ -386,18 +429,12 @@ def registrar_cobro(local_id):
     db.session.commit()
     ok, dato = avisar_pago_al_sistema(l, cuotas, importe, metodo)
     if ok:
-        # La ficha se pone al día ya (sin esperar a la siguiente lista del sistema)
-        from datetime import date
-        l.renueva = str(dato)[:10]
-        try:
-            l.dias = (date.fromisoformat(l.renueva) - date.today()).days
-        except ValueError:
-            pass
-        l.renovacion_vencida = False
-        if l.estado in ("prueba", "prueba_vencida"):
-            l.estado = "activo"
+        _pago_aplicado(l, dato)
+    else:
+        # Queda apuntado: en «Cobros» sale en rojo con el botón «Aplicar el pago» (sin apuntar otra venta)
+        l.pago_sin_aplicar_json = json.dumps({"cuotas": cuotas, "importe": importe, "metodo": metodo,
+                                              "fecha": hoy_madrid().isoformat(), "motivo": str(dato)[:200]}, ensure_ascii=False)
         db.session.commit()
-        reactivar_tras_pago(l)
     return jsonify({"ok": True, "venta_id": v.id, "sistema_actualizado": ok, "reactivado": bool(ok and getattr(l, "_reactivado", False)),
                     "renueva": dato if ok else None, "motivo": None if ok else dato}), 201
 
