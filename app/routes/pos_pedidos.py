@@ -13,14 +13,17 @@ Todo cuelga de /api/central/pos/entrada/pedidos/ (público: cada parte entra con
 Pago siempre al recibir (efectivo, tarjeta con el datáfono o Bizum). Del vecino se guarda solo lo necesario para
 su pedido y se borra a los 30 días de cerrarlo.
 """
+import base64
+import io
 import json
+import os
 import re
 import secrets
 import threading
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, current_app, jsonify, request, send_from_directory
 
 from app import db, limiter
 from app.models import LocalCliente, PosLiquidacion, PosPedido, PosPedidosTienda, PosRepartidor, PosSalida, PosTienda
@@ -460,6 +463,10 @@ def recibir_catalogo():
                     pass
             if x.get("e"):
                 item["e"] = _texto(x.get("e"), 4)
+            if FOTO_NOMBRE.match(str(x.get("f") or "")):
+                item["f"] = str(x["f"])
+                if x.get("o"):
+                    item["o"] = 1
             lista.append(item)
         texto = json.dumps(lista, ensure_ascii=False, separators=(",", ":"))
         if len(texto) > MAX_CATALOGO:
@@ -467,7 +474,210 @@ def recibir_catalogo():
         rec.catalogo_json = texto
         rec.catalogo_fecha = datetime.utcnow()
     db.session.commit()
-    return jsonify({"ok": True, "enlace": _enlace_web(t), "productos": len(_catalogo(rec)), "ajustes": _ajustes(rec)})
+    productos = _catalogo(rec)
+    return jsonify({"ok": True, "enlace": _enlace_web(t), "productos": len(productos), "ajustes": _ajustes(rec),
+                    "faltan_fotos": _cuadrar_fotos(t, productos)})
+
+
+# ---------------------------------------------------------------- fotos de los productos
+
+FOTO_NOMBRE = re.compile(r"^\d{1,9}-[0-9a-f]{12}$")
+FOTO_LADO = 600
+FOTO_MAX = 4 * 1024 * 1024
+MOVIL_MINUTOS = 15
+
+
+def _carpeta_fotos(tienda_id):
+    from app.routes.pos import _raiz_pos
+    return os.path.abspath(os.path.join(_raiz_pos(), "fotos-web", str(int(tienda_id))))
+
+
+def _fotos_guardadas(tienda_id):
+    try:
+        return {a[:-5] for a in os.listdir(_carpeta_fotos(tienda_id)) if a.endswith(".webp")}
+    except OSError:
+        return set()
+
+
+def _con_fotos(t, productos):
+    """Solo se anuncia la foto que ya está aquí: mientras llega, la web enseña el dibujo de su categoría."""
+    hay = _fotos_guardadas(t.id)
+    return [p if p.get("f") in hay else {k: v for k, v in p.items() if k not in ("f", "o")} for p in productos]
+
+
+def _cuadrar_fotos(t, productos):
+    """Borra las fotos que ya no usa ningún producto y devuelve las que faltan. Las de productos agotados (que ese
+    día no están en el catálogo) se guardan un mes, para no tener que subirlas otra vez."""
+    usadas, hay = {p["f"] for p in productos if p.get("f")}, _fotos_guardadas(t.id)
+    limite = datetime.now().timestamp() - 30 * 86400
+    for sobra in hay - usadas:
+        ruta = os.path.join(_carpeta_fotos(t.id), sobra + ".webp")
+        try:
+            if os.path.getmtime(ruta) < limite:
+                os.remove(ruta)
+        except OSError:
+            pass
+    for f in hay & usadas:
+        try:
+            os.utime(os.path.join(_carpeta_fotos(t.id), f + ".webp"))
+        except OSError:
+            pass
+    return sorted(usadas - hay)
+
+
+def _foto_cuadrada(datos, formato="WEBP"):
+    """Cuadrada de 600×600 sobre fondo blanco, sin los datos ocultos de la cámara (ubicación, modelo…)."""
+    from PIL import Image, ImageOps
+    im = Image.open(io.BytesIO(datos))
+    if im.format not in ("JPEG", "PNG", "WEBP") or im.width * im.height > 40_000_000:
+        raise ValueError("Formato no admitido")
+    im.draft("RGB", (FOTO_LADO * 2, FOTO_LADO * 2))
+    im = ImageOps.exif_transpose(im).convert("RGBA")
+    im = ImageOps.contain(im, (FOTO_LADO, FOTO_LADO), Image.LANCZOS) if max(im.size) > FOTO_LADO else im
+    lado = max(im.size)
+    fondo = Image.new("RGB", (lado, lado), "white")
+    fondo.paste(im, ((lado - im.width) // 2, (lado - im.height) // 2), im)
+    salida = io.BytesIO()
+    fondo.save(salida, formato, quality=80 if formato == "WEBP" else 88)
+    return salida.getvalue()
+
+
+@pedidos_bp.post("/fotos")
+@limiter.limit("1200 per hour")
+def recibir_fotos():
+    t, error = _tienda_del_equipo()
+    if error:
+        return error
+    import shutil
+
+    from app.routes.pos import MARGEN_DISCO
+    carpeta = _carpeta_fotos(t.id)
+    os.makedirs(carpeta, exist_ok=True)
+    if shutil.disk_usage(carpeta).free < MARGEN_DISCO:
+        return jsonify({"error": "No queda sitio en Central para más fotos"}), 507
+    usadas = {p.get("f") for p in _catalogo(_registro(t))}
+    guardadas = 0
+    for x in ((request.get_json(silent=True) or {}).get("fotos") or [])[:20]:
+        nombre = str(x.get("f") or "")
+        if not FOTO_NOMBRE.match(nombre) or nombre not in usadas:
+            continue
+        try:
+            datos = base64.b64decode(x.get("d") or "", validate=True)
+            if len(datos) > FOTO_MAX:
+                continue
+            lista = _foto_cuadrada(datos)
+        except Exception:  # noqa: BLE001  (una foto estropeada no para las demás)
+            continue
+        temporal = os.path.join(carpeta, nombre + ".tmp")
+        with open(temporal, "wb") as f:
+            f.write(lista)
+        os.replace(temporal, os.path.join(carpeta, nombre + ".webp"))
+        guardadas += 1
+    db.session.commit()
+    return jsonify({"ok": True, "guardadas": guardadas})
+
+
+@pedidos_bp.get("/foto/<int:tienda_id>/<nombre>.webp")
+def ver_foto(tienda_id, nombre):
+    """Pública (sale en la web de la tienda). El nombre cambia con cada foto: el móvil la guarda y no la vuelve a pedir."""
+    if not FOTO_NOMBRE.match(nombre):
+        return "", 404
+    r = send_from_directory(_carpeta_fotos(tienda_id), nombre + ".webp", mimetype="image/webp", max_age=365 * 86400)
+    r.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    r.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
+    return r
+
+
+# Hacer la foto con el móvil: la tienda enseña un QR que solo vale para la foto de ese producto y 15 minutos
+
+def _firma_movil():
+    from itsdangerous import URLSafeTimedSerializer
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="foto-movil")
+
+
+def _leer_llave(llave):
+    from itsdangerous import BadData
+    try:
+        d = _firma_movil().loads(str(llave or "")[:600], max_age=MOVIL_MINUTOS * 60)
+        return d if isinstance(d, dict) else None
+    except BadData:
+        return None
+
+
+def _ruta_movil(d):
+    carpeta = os.path.join(os.path.dirname(_carpeta_fotos(0)), "movil")
+    os.makedirs(carpeta, exist_ok=True)
+    return os.path.join(carpeta, f"{int(d['t'])}-{re.sub('[^0-9a-f]', '', d['k'])}.jpg")
+
+
+@pedidos_bp.post("/foto-movil")
+@limiter.limit("300 per hour")
+def foto_movil():
+    t, error = _tienda_del_equipo()
+    if error:
+        return error
+    data = request.get_json(silent=True) or {}
+    try:
+        pid = int(data.get("producto"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Falta el producto"}), 400
+    d = {"t": t.id, "p": pid, "k": secrets.token_hex(8), "n": _texto(data.get("nombre"), 60)}
+    carpeta, viejo = os.path.dirname(_ruta_movil(d)), datetime.now().timestamp() - 3600
+    for a in os.listdir(carpeta):      # las que nadie recogió
+        try:
+            if os.path.getmtime(os.path.join(carpeta, a)) < viejo:
+                os.remove(os.path.join(carpeta, a))
+        except OSError:
+            pass
+    llave = _firma_movil().dumps(d)
+    from app.notificaciones import FRONTEND_URL
+    return jsonify({"ok": True, "llave": llave, "enlace": f"{FRONTEND_URL}/foto/{llave}"})
+
+
+@pedidos_bp.post("/foto-movil/recoger")
+@limiter.limit("3000 per hour")
+def recoger_foto_movil():
+    t, error = _tienda_del_equipo()
+    if error:
+        return error
+    data = request.get_json(silent=True) or {}
+    d = _leer_llave(data.get("llave"))
+    if not d or d["t"] != t.id or d["p"] != data.get("producto"):
+        return jsonify({"error": "El código ha caducado: vuelve a pulsar «Hacerla con el móvil»"}), 410
+    ruta = _ruta_movil(d)
+    if not os.path.isfile(ruta):
+        return jsonify({"ok": True, "foto": None})
+    with open(ruta, "rb") as f:
+        foto = base64.b64encode(f.read()).decode("ascii")
+    os.remove(ruta)
+    return jsonify({"ok": True, "foto": foto})
+
+
+@pedidos_bp.get("/foto-movil/<llave>")
+@limiter.limit("120 per hour")
+def ver_llave_movil(llave):
+    d = _leer_llave(llave)
+    if not d:
+        return jsonify({"error": "Este código ha caducado. Pide otro en el punto de venta."}), 410
+    return jsonify({"producto": d["n"]})
+
+
+@pedidos_bp.post("/foto-movil/<llave>")
+@limiter.limit("60 per hour")
+def subir_foto_movil(llave):
+    d = _leer_llave(llave)
+    if not d:
+        return jsonify({"error": "Este código ha caducado. Pide otro en el punto de venta."}), 410
+    datos = request.stream.read(FOTO_MAX + 1)
+    if len(datos) > FOTO_MAX:
+        return jsonify({"error": "La foto pesa demasiado"}), 413
+    try:
+        lista = _foto_cuadrada(datos, "JPEG")
+    except Exception:  # noqa: BLE001
+        return jsonify({"error": "Eso no parece una foto. Vuelve a hacerla."}), 400
+    with open(_ruta_movil(d), "wb") as f:
+        f.write(lista)
+    return jsonify({"ok": True})
 
 
 @pedidos_bp.post("/sync")
@@ -778,7 +988,7 @@ def ver_tienda(slug):
         "telefono": aj["telefono"], "calles": aj["calles"], "minimo": aj["minimo"], "envio": aj["envio"],
         "gratis_desde": aj["gratis_desde"], "pagos": aj["pagos"], "recoger": bool(aj["recoger"]),
         "reparto": _hay_reparto(aj), "franjas": franjas_disponibles(t, rec, aj),
-        "productos": _catalogo(rec), "actualizado": _iso(rec.catalogo_fecha),
+        "productos": _con_fotos(t, _catalogo(rec)), "fotos": f"/central/pos/entrada/pedidos/foto/{t.id}/", "actualizado": _iso(rec.catalogo_fecha),
     })
 
 

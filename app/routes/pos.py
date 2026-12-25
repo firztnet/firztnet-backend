@@ -970,6 +970,7 @@ def borrar_tienda(tid):
     nombre = t.nombre
     for carpeta in {os.path.dirname(_carpeta_copias(e)) for e in t.equipos.all()}:  # la carpeta de la tienda entera
         shutil.rmtree(carpeta, ignore_errors=True)
+    shutil.rmtree(os.path.join(_raiz_pos(), "fotos-web", str(t.id)), ignore_errors=True)   # las fotos de su web de pedidos
     PosPrueba.query.filter_by(tienda_id=t.id).update({"tienda_id": None})
     l = LocalCliente.query.filter_by(sistema="pos", slug=t.slug).first()
     if l:
