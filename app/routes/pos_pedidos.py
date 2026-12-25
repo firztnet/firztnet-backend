@@ -463,6 +463,8 @@ def recibir_catalogo():
                     pass
             if x.get("e"):
                 item["e"] = _texto(x.get("e"), 4)
+            if x.get("t"):
+                item["t"] = 1        # de los más vendidos (el orden de la lista ya es el de ventas)
             if FOTO_NOMBRE.match(str(x.get("f") or "")):
                 item["f"] = str(x["f"])
                 if x.get("o"):
