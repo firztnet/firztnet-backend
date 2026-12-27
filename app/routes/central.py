@@ -22,7 +22,7 @@ central_bp = Blueprint("central", __name__)
 
 TIPOS = {"impresora", "datafono", "aparato", "acceso", "internet", "otro"}
 ESTADOS = {"nueva", "en_curso", "resuelta"}
-NOMBRE_SISTEMA = {"hosteleria": "Hostelería", "peluquerias": "Peluquerías", "reformas": "Reformas", "logistica": "Logística", "reciclaje": "Reciclaje", "reparaciones": "Reparaciones", "pos": "Punto de venta", "finanzas": "Finanzas", "talleres": "Talleres", "parking": "Parking"}
+NOMBRE_SISTEMA = {"hosteleria": "Hostelería", "peluquerias": "Peluquerías", "reformas": "Reformas", "logistica": "Logística", "reciclaje": "Reciclaje", "reparaciones": "Reparaciones", "pos": "Punto de venta", "finanzas": "Finanzas", "talleres": "Talleres", "parking": "Parking", "viajes": "Viajes"}
 NOMBRE_TIPO = {"impresora": "No imprime", "datafono": "Datáfono", "aparato": "Aparato o pantalla", "acceso": "No puede entrar", "internet": "Internet", "otro": "Otra cosa"}
 
 
@@ -248,9 +248,9 @@ def _json(texto, defecto):
 # los datos del módulo (p. ej. las reseñas de sus clientes) se quedan en el sistema de ese negocio.
 MODULOS_EXTRA = {
     "resenas": {"nombre": "Reseñas", "detalle": "Pedir opiniones por WhatsApp y panel de valoraciones",
-                "sistemas": ("peluquerias", "hosteleria", "reformas", "logistica", "talleres", "parking", "reciclaje")},
+                "sistemas": ("peluquerias", "hosteleria", "reformas", "logistica", "talleres", "parking", "reciclaje", "viajes")},
     "tarjeta": {"nombre": "Tarjeta digital", "detalle": "Tarjeta de visita en el móvil con su logo, botones de reservar o pedir presupuesto, WhatsApp y su QR",
-                "sistemas": ("peluquerias", "hosteleria", "reformas", "logistica", "talleres", "parking", "reciclaje")},
+                "sistemas": ("peluquerias", "hosteleria", "reformas", "logistica", "talleres", "parking", "reciclaje", "viajes")},
     "web": {"nombre": "Web del taller", "detalle": "Página web propia en su dirección, con servicios, precios cerrados, opiniones y «Pide cita»",
             "sistemas": ("talleres",)},
     "lavados": {"nombre": "Lavados", "detalle": "Lavadero del parking: servicios de lavado con sus precios, cola de lavados, cobro con o sin parking y aviso por WhatsApp cuando el coche está listo",
@@ -663,7 +663,7 @@ def _informe(l, mes):
                      for k, n in sorted(origenes.items(), key=lambda kv: -kv[1])],
         "reservas_web": sum(int(r.get("n") or 0) for r in res_mes),
         "reservas_web_mes_anterior": sum(int(r.get("n") or 0) for r in res_ant),
-        "reservas_tipo": {"peluquerias": "citas", "hosteleria": "reservas de mesa", "reformas": "solicitudes de presupuesto", "logistica": "solicitudes por la web", "parking": "reservas de plaza y lavado"}.get(l.sistema),
+        "reservas_tipo": {"peluquerias": "citas", "hosteleria": "reservas de mesa", "reformas": "solicitudes de presupuesto", "logistica": "solicitudes por la web", "parking": "reservas de plaza y lavado", "viajes": "solicitudes de viaje"}.get(l.sistema),
     }
 
 
@@ -682,7 +682,7 @@ def informe_visitas(local_id):
 
 PERIODO_MESES = {"mensual": 1, "trimestral": 3, "semestral": 6, "anual": 12}
 # Sistemas con clientes que informan a Central (Reparaciones es tu taller y el Campus no manda datos de alumnos)
-SISTEMAS_CON_CLIENTES = ("hosteleria", "peluquerias", "talleres", "parking", "reformas", "logistica", "reciclaje", "pos", "finanzas")
+SISTEMAS_CON_CLIENTES = ("hosteleria", "peluquerias", "talleres", "parking", "viajes", "reformas", "logistica", "reciclaje", "pos", "finanzas")
 
 
 def cuota_base(l):

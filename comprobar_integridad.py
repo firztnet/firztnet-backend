@@ -51,7 +51,7 @@ OBLIGATORIO = {
     ],
     "app/routes/central.py": [
         ('"tarjeta": {"nombre": "Tarjeta digital"', "Central: módulo extra Tarjeta digital (peluquerías)"),
-        ('"sistemas": ("peluquerias", "hosteleria", "reformas", "logistica", "talleres", "parking", "reciclaje")}', "Central: Reseñas y Tarjeta digital en los 7 sistemas (también Hostelería, Parking y Reciclaje)"),
+        ('"sistemas": ("peluquerias", "hosteleria", "reformas", "logistica", "talleres", "parking", "reciclaje", "viajes")}', "Central: Reseñas y Tarjeta digital en los 8 sistemas (también Hostelería, Parking, Reciclaje y Viajes)"),
         ('"web": {"nombre": "Web del taller"', "Central: módulo extra Web del taller (talleres)"),
         ('"lavados": {"nombre": "Lavados"', "Central: módulo extra Lavados (parking)"),
         ('"web_parking": {"nombre": "Web del parking"', "Central: módulo extra Web del parking"),
@@ -61,7 +61,7 @@ OBLIGATORIO = {
         ("/entrada/locales", "Central: recibir las fichas de los clientes"),
         ("def cambiar_modulo_cliente", "Central: activar o desactivar módulos extra (reseñas)"),
     ],
-    "app/routes/central_extra.py": [("def guardar_copia_sistema", "Central: copias de los sistemas"), ("def cambiar_suspension", "Central: suspensiones desde Central"), ("def eliminar_cliente", "Central: eliminar un cliente desde Central"), ("\"finanzas\": \"https://finanzas.firztnet.es\"", "Central: dirección de Finanzas"), ("\"talleres\": \"https://talleres.firztnet.es\"", "Central: dirección de Talleres"), ("\"parking\": \"https://parking.firztnet.es\"", "Central: dirección de Parking"), ("def clientes_taller", "Central: clientes del taller en el tablero"), ("def cobros_todos(", "Central: Cobros con todos los clientes por apartados")],
+    "app/routes/central_extra.py": [("def guardar_copia_sistema", "Central: copias de los sistemas"), ("def cambiar_suspension", "Central: suspensiones desde Central"), ("def eliminar_cliente", "Central: eliminar un cliente desde Central"), ("\"finanzas\": \"https://finanzas.firztnet.es\"", "Central: dirección de Finanzas"), ("\"talleres\": \"https://talleres.firztnet.es\"", "Central: dirección de Talleres"), ("\"parking\": \"https://parking.firztnet.es\"", "Central: dirección de Parking"), ("\"viajes\": \"https://viajes.firztnet.es\"", "Central: dirección de Viajes"), ("def clientes_taller", "Central: clientes del taller en el tablero"), ("def cobros_todos(", "Central: Cobros con todos los clientes por apartados")],
     "app/routes/central_ingresos.py": [("def ingresos(", "Central: Ingresos por sección y por cliente")],
     "app/salud.py": [("def comprobar_todo", "Central: la vigilancia de los sistemas")],
     "app/routes/flota.py": [("flota_bp", "Flota")],

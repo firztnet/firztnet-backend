@@ -302,7 +302,7 @@ URLS_SISTEMAS = {
     "hosteleria": "https://hosteleria.firztnet.es", "peluquerias": "https://peluquerias.firztnet.es",
     "logistica": "https://logistica.firztnet.es", "reciclaje": "https://admin.reciclar.firztnet.es",
     "reformas": "https://reformas.firztnet.es", "finanzas": "https://finanzas.firztnet.es",
-    "talleres": "https://talleres.firztnet.es", "parking": "https://parking.firztnet.es",
+    "talleres": "https://talleres.firztnet.es", "parking": "https://parking.firztnet.es", "viajes": "https://viajes.firztnet.es",
 }
 RUTA_PAGO = {"logistica": "/central/pago"}  # el resto: /api/central/pago
 
@@ -559,7 +559,7 @@ def aviso_diario_copias():
 # Suspender o reactivar a un cliente de tus sistemas desde Central, sin entrar en su panel de
 # superadministrador. La orden va a su sistema (/api/central/estado, con la clave de ese sistema);
 # allí queda apuntada y su panel de superadministrador la ve igual. Sus datos no se tocan nunca.
-SISTEMAS_SUSPENDIBLES = ("hosteleria", "peluquerias", "talleres", "parking", "reformas", "logistica", "reciclaje", "pos", "finanzas")
+SISTEMAS_SUSPENDIBLES = ("hosteleria", "peluquerias", "talleres", "parking", "viajes", "reformas", "logistica", "reciclaje", "pos", "finanzas")
 RUTA_ESTADO = {"logistica": "/central/estado"}  # el resto: /api/central/estado
 
 
@@ -652,7 +652,7 @@ def cambiar_suspension(local_id):
 # de ese sistema): allí desaparece de su panel de superadministrador y sus datos se guardan aparte en
 # «eliminados». Después se quita su ficha de Central. Los cobros ya apuntados en «Ventas» se quedan
 # (son tu contabilidad). Si ya está «De baja» (lo eliminaste en su sistema), solo se quita de aquí.
-SISTEMAS_ELIMINABLES = ("hosteleria", "peluquerias", "talleres", "parking", "reformas", "logistica", "reciclaje", "finanzas")
+SISTEMAS_ELIMINABLES = ("hosteleria", "peluquerias", "talleres", "parking", "viajes", "reformas", "logistica", "reciclaje", "finanzas")
 RUTA_ELIMINAR = {"logistica": "/central/eliminar"}  # el resto: /api/central/eliminar
 
 
@@ -775,7 +775,7 @@ def clientes_taller():
 # Los paneles de superadministrador de tus sistemas, abiertos dentro de Central. Central pide a cada
 # sistema un pase de un solo uso (con la clave de ese sistema) y el panel lo abre en su marco: el sistema
 # crea allí la sesión de su superadministrador, sin pedir contraseña. El pase caduca en 60 segundos.
-SISTEMAS_PANELES = ("peluquerias", "hosteleria", "talleres", "parking", "reformas", "logistica", "reciclaje", "finanzas")
+SISTEMAS_PANELES = ("peluquerias", "hosteleria", "talleres", "parking", "viajes", "reformas", "logistica", "reciclaje", "finanzas")
 RUTA_ACCESO = {"logistica": "/central/superadmin-acceso"}  # el resto: /api/central/superadmin-acceso
 
 
@@ -1034,12 +1034,13 @@ def tarea_diaria_impagos():
 # lo dé de alta, igual que su superadministrador. El sistema genera la clave temporal del titular y la
 # devuelve una sola vez: Central la enseña y no la guarda (ni en la base ni en los registros).
 # En pocos segundos el sistema manda su lista y el cliente aparece en Central con su ficha.
-SISTEMAS_ALTA = ("peluquerias", "hosteleria", "talleres", "parking", "reformas", "logistica", "reciclaje", "finanzas")
+SISTEMAS_ALTA = ("peluquerias", "hosteleria", "talleres", "parking", "viajes", "reformas", "logistica", "reciclaje", "finanzas")
 RUTA_ALTA = {"logistica": "/central/alta"}  # el resto: /api/central/alta
 # Datos propios de cada sistema que se pueden mandar en «opciones»
 OPCIONES_ALTA = {
     "hosteleria": {"carta": ("vacia", "agora")},
     "parking": {"plazas": int},
+    "viajes": {"pais": ("colombia", "espana"), "ciudad": str},
     "reciclaje": {"barrio": str, "telefono2": str},
     "finanzas": {"perfil": ("aut", "emp", "asa")},
     "reformas": {"web": bool},
@@ -1141,7 +1142,7 @@ def alta_cliente():
 # uno porque WhatsApp no deja mandar en masa gratis, y aquí se apunta a quién) y «Aviso en su sistema» (un
 # comunicado que sale dentro del panel de todos los clientes de los sistemas elegidos; cada sistema lo publica
 # con su clave en POST /api/central/comunicado y se retira con /api/central/comunicado/retirar).
-SISTEMAS_AVISO = ("peluquerias", "hosteleria", "talleres", "parking", "reformas", "logistica", "reciclaje", "finanzas")
+SISTEMAS_AVISO = ("peluquerias", "hosteleria", "talleres", "parking", "viajes", "reformas", "logistica", "reciclaje", "finanzas")
 RUTA_COMUNICADO = {"logistica": "/central/comunicado"}  # el resto: /api/central/comunicado
 TIPOS_AVISO = ("aviso", "novedad", "mantenimiento")
 SIN_CADUCIDAD = ("reformas",)  # allí el comunicado no caduca solo: Central lo retira al pasar su fecha

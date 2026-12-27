@@ -21,6 +21,7 @@ DATO_PROPIO = {
     "reformas": ("📝", "solicitudes de presupuesto desde tu web"),
     "logistica": ("📨", "solicitudes desde tu web"),
     "parking": ("🅿️", "reservas de plaza y lavado por internet"),
+    "viajes": ("✈️", "solicitudes de viaje desde tu web"),
 }
 
 

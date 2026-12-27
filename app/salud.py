@@ -40,6 +40,7 @@ SISTEMAS_POR_DEFECTO = [
     ("Peluquerías", "https://peluquerias.firztnet.es/", "sistema"),
     ("Talleres", "https://talleres.firztnet.es/", "sistema"),
     ("Parking", "https://parking.firztnet.es/", "sistema"),
+    ("Viajes", "https://viajes.firztnet.es/", "sistema"),
     ("Reformas", "https://reformas.firztnet.es/", "sistema"),
     ("Logística", "https://logistica.firztnet.es/", "sistema"),
     ("Reciclaje", "https://admin.reciclar.firztnet.es/plataforma/", "sistema"),
@@ -88,6 +89,11 @@ def asegurar_por_defecto():
     if SistemaVigilado.query.count() and not SistemaVigilado.query.filter(SistemaVigilado.url.in_(("https://parking.firztnet.es/", "https://parking.firztnet.es"))).first():
         ultimo = SistemaVigilado.query.order_by(SistemaVigilado.orden.desc()).first()
         db.session.add(SistemaVigilado(nombre="Parking", url="https://parking.firztnet.es/", tipo="sistema", orden=(ultimo.orden or 0) + 1 if ultimo else 0))
+        db.session.commit()
+    # 27/12/2026: Viajes entra en la vigilancia de las instalaciones que ya existían
+    if SistemaVigilado.query.count() and not SistemaVigilado.query.filter(SistemaVigilado.url.in_(("https://viajes.firztnet.es/", "https://viajes.firztnet.es"))).first():
+        ultimo = SistemaVigilado.query.order_by(SistemaVigilado.orden.desc()).first()
+        db.session.add(SistemaVigilado(nombre="Viajes", url="https://viajes.firztnet.es/", tipo="sistema", orden=(ultimo.orden or 0) + 1 if ultimo else 0))
         db.session.commit()
     if SistemaVigilado.query.count() == 0:
         for i, (nombre, url, tipo) in enumerate(SISTEMAS_POR_DEFECTO):
@@ -277,7 +283,7 @@ def _ronda():
     _avisar_webs_clientes(caidas, vueltas)
 
 
-NOMBRE_PLATAFORMA = {"hosteleria": "Hostelería", "peluquerias": "Peluquerías", "reciclaje": "Reciclaje", "reformas": "Reformas", "logistica": "Logística", "finanzas": "Finanzas", "talleres": "Talleres", "parking": "Parking"}
+NOMBRE_PLATAFORMA = {"hosteleria": "Hostelería", "peluquerias": "Peluquerías", "reciclaje": "Reciclaje", "reformas": "Reformas", "logistica": "Logística", "finanzas": "Finanzas", "talleres": "Talleres", "parking": "Parking", "viajes": "Viajes"}
 
 
 def _avisar_webs_clientes(caidas, vueltas):
