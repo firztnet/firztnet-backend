@@ -334,6 +334,69 @@ def _modulos_ficha(l):
     return lista
 
 
+# ---------- Aparatos de cobro: cuántos puestos puede usar cada cliente para vender ----------
+
+SISTEMAS_COBRO = ("peluquerias",)
+MODOS_COBRO = ("apagado", "vigilar", "limitar")
+DIAS_OTRO_LOCAL = 5  # días (de los últimos 14) cobrando a la vez desde dos redes para avisarte
+
+
+def _cobro_guardado(l):
+    datos = _json(getattr(l, "cobro_json", None), {})
+    return datos if isinstance(datos, dict) else {}
+
+
+def cobro_para_su_sistema(l):
+    """Lo que se le manda a su sistema, o None si nunca lo has tocado (entonces allí no cambia nada)."""
+    g = _cobro_guardado(l)
+    if g.get("modo") not in MODOS_COBRO:
+        return None
+    return {"modo": g["modo"], "puestos": g.get("puestos") or 1, "renovado": g.get("renovado") or ""}
+
+
+def _cobro_ficha(l):
+    if l.sistema not in SISTEMAS_COBRO:
+        return None
+    g = _cobro_guardado(l)
+    dice = g.get("sistema") if isinstance(g.get("sistema"), dict) else None
+    modo, puestos = g.get("modo") or "apagado", g.get("puestos") or 1
+    return {
+        "modo": modo, "puestos": puestos, "sistema": dice, "historial": (g.get("historial") or [])[-10:],
+        "recogido": bool(dice and dice.get("modo") == modo and dice.get("puestos") == puestos
+                         and l.sincronizado and l.sincronizado.isoformat() > (g.get("cambio") or "")),
+        "posible_otro_local": _posible_otro_local(dice),
+    }
+
+
+def _posible_otro_local(dice):
+    dias = (dice or {}).get("dias_dos_redes")
+    return isinstance(dias, int) and dias >= DIAS_OTRO_LOCAL
+
+
+def _anotar_cobro(l, dice):
+    """Guarda lo que cuenta su sistema y, si parece que hay otro local, te avisa (como mucho una vez al mes)."""
+    import json
+    from datetime import timedelta
+    if l.sistema not in SISTEMAS_COBRO or not isinstance(dice, dict):
+        return
+    g = _cobro_guardado(l)
+    g["sistema"] = {k: dice[k] for k in ("modo", "puestos", "ocupados", "cobran_desde", "dias_dos_redes", "cambios_30d")
+                    if isinstance(dice.get(k), int) or (k == "modo" and dice.get(k) in MODOS_COBRO)}
+    ahora = datetime.utcnow()
+    if _posible_otro_local(g["sistema"]) and (g.get("avisado") or "") < (ahora - timedelta(days=30)).isoformat():
+        from app.notificaciones import enviar_telegram
+        try:
+            enviado, _ = enviar_telegram(f"🏪 {l.nombre} ({NOMBRE_SISTEMA.get(l.sistema, l.sistema)}): posible segundo local.\n"
+                            f"{g['sistema']['dias_dos_redes']} de los últimos 14 días ha cobrado a la vez desde dos redes distintas.\n"
+                            f"👤 {l.contacto_nombre or '—'} · 📞 {l.contacto_telefono or '—'}\n"
+                            "Es una pista, no una prueba: pregúntale antes de nada.")
+            if enviado:
+                g["avisado"] = ahora.isoformat()
+        except Exception:  # noqa: BLE001
+            pass  # se vuelve a intentar en el siguiente envío
+    l.cobro_json = json.dumps(g, ensure_ascii=False)
+
+
 def _ficha(l, peticiones=None, completa=False):
     from datetime import datetime, timedelta
     aparatos = _json(l.aparatos_json, [])
@@ -353,6 +416,7 @@ def _ficha(l, peticiones=None, completa=False):
         "cuota_manual_cents": l.cuota_manual_cents, "ingreso_mes_cents": ingreso_mensual(l),
         "cuota_base_cents": cuota_base(l), "extras_mes_cents": extras_mensuales(l),
         "modulos": _modulos_ficha(l),
+        "cobro": _cobro_ficha(l),
     }
     visitas = _json(getattr(l, "visitas_json", None), [])
     if visitas:
@@ -443,6 +507,7 @@ def recibir_locales():
             l.visitas_json = json.dumps(d["visitas"][:3000])[:200000]
         if isinstance(d.get("reservas_web"), list):
             l.reservas_json = json.dumps(d["reservas_web"][:50])[:5000]
+        _anotar_cobro(l, d.get("cobro"))
         if "ultima_copia" in d:
             l.ultima_copia = corto(d, "ultima_copia", 40)
         l.sincronizado = ahora
@@ -467,7 +532,11 @@ def recibir_locales():
     db.session.commit()
     # En la respuesta va qué módulos extra tiene activados cada cliente (su sistema muestra u oculta esas partes)
     modulos = {l.slug: modulos_activos(l) for l in LocalCliente.query.filter_by(sistema=sistema).all() if l.slug in vistos}
-    return jsonify({"ok": True, "recibidos": len(vistos), "modulos": modulos})
+    respuesta = {"ok": True, "recibidos": len(vistos), "modulos": modulos}
+    if sistema in SISTEMAS_COBRO:  # y cuántos aparatos pueden cobrar, solo en los clientes en que lo hayas puesto
+        cobro = {l.slug: cobro_para_su_sistema(l) for l in LocalCliente.query.filter_by(sistema=sistema).all() if l.slug in vistos}
+        respuesta["cobro"] = {k: v for k, v in cobro.items() if v}
+    return jsonify(respuesta)
 
 
 @central_bp.get("/clientes")
@@ -538,6 +607,33 @@ def precio_modulo_cliente(local_id, clave):
     l.modulos_json = json.dumps(guardados, ensure_ascii=False)
     _foto_del_dia()
     db.session.commit()
+    return jsonify(_ficha(l, _peticiones_de(l), completa=True))
+
+
+@central_bp.put("/clientes/<int:local_id>/cobro")
+def cambiar_cobro_cliente(local_id):
+    """Aparatos de cobro de un cliente: apagado, vigilar o limitar, y cuántos puestos incluye su cuota."""
+    import json
+    from app.models import LocalCliente
+    l = LocalCliente.query.get_or_404(local_id)
+    if l.sistema not in SISTEMAS_COBRO:
+        return jsonify({"error": "Este sistema todavía no tiene límite de aparatos de cobro"}), 400
+    data = request.get_json(silent=True) or {}
+    modo, puestos = data.get("modo"), data.get("puestos")
+    if modo not in MODOS_COBRO:
+        return jsonify({"error": "Elige apagado, vigilar o limitar"}), 400
+    if not isinstance(puestos, int) or isinstance(puestos, bool) or not 1 <= puestos <= 50:
+        return jsonify({"error": "Los puestos de cobro van de 1 a 50"}), 400
+    g = _cobro_guardado(l)
+    renovar = data.get("renovar") is True  # «permitirle más cambios de aparato» este mes
+    if renovar or g.get("modo", "apagado") != modo or g.get("puestos", 1) != puestos:
+        ahora = datetime.utcnow().isoformat()
+        g.update(modo=modo, puestos=puestos, cambio=ahora)
+        if renovar:
+            g["renovado"] = ahora
+        g["historial"] = ((g.get("historial") or []) + [{"fecha": ahora + "Z", "modo": modo, "puestos": puestos, "renovar": renovar}])[-50:]
+        l.cobro_json = json.dumps(g, ensure_ascii=False)
+        db.session.commit()
     return jsonify(_ficha(l, _peticiones_de(l), completa=True))
 
 

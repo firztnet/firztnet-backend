@@ -23,6 +23,7 @@ OBLIGATORIO = {
         ("class PeticionAyuda", "Central: peticiones de ayuda de los sistemas"),
         ("class SistemaVigilado", "Central: sistemas y webs vigilados"),
         ("modulos_json", "Central: módulos extra de cada cliente"),
+        ("cobro_json", "Central: aparatos de cobro de cada cliente"),
         ("class IncidenciaSistema", "Central: caídas de los sistemas"),
         ("class LocalCliente", "Central: fichas de los clientes de tus sistemas"),
         ("class InformeMensual", "Central: informes mensuales de visitas"),

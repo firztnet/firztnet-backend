@@ -1001,6 +1001,7 @@ class LocalCliente(db.Model):
     riesgo_pospuesto_hasta = db.Column(db.DateTime)  # «ya le he llamado»: no sale en «clientes en riesgo» hasta esta fecha
     aviso_cobro = db.Column(db.String(10))  # renovación de la que ya te avisó el recordatorio de cobro
     ultima_copia = db.Column(db.String(40))  # última copia de seguridad de sus datos (si su sistema lo dice)
+    cobro_json = db.Column(db.Text)  # aparatos de cobro: lo que decides tú (modo, puestos) y lo último que dice su sistema
     modulos_json = db.Column(db.Text)  # módulos extra que le activas tú (p. ej. reseñas): solo sí/no, nunca sus datos
     impago_exento = db.Column(db.Boolean, default=False)  # «no suspender nunca por impago»
     aviso_impago = db.Column(db.String(10))  # renovación de la que ya se le avisó de la suspensión

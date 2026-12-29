@@ -85,6 +85,7 @@ COLUMNAS_NUEVAS = {
         ("aviso_cobro", "VARCHAR(10)"),
         ("ultima_copia", "VARCHAR(40)"),
         ("modulos_json", "TEXT"),
+        ("cobro_json", "TEXT"),
         ("impago_exento", "BOOLEAN DEFAULT 0"),
         ("aviso_impago", "VARCHAR(10)"),
         ("suspendido_por_impago", "BOOLEAN DEFAULT 0"),
