@@ -73,6 +73,7 @@ OBLIGATORIO = {
     ],
     "app/listas.py": [("def valorar", "Central: valorar la lista entera antes de tocar nada"), ("LISTAS_PARA_BAJA = 3", "Central: baja a la tercera lista sin venir")],
     "app/routes/central_extra.py": [("def _reservar_suspension", "Central: condiciones y máximos para suspender"), ("def reintentar_reactivaciones", "Central: reactivar a quien ya ha pagado"), ("def guardar_copia_sistema", "Central: copias de los sistemas"), ("def cambiar_suspension", "Central: suspensiones desde Central"), ("def eliminar_cliente", "Central: eliminar un cliente desde Central"), ("\"finanzas\": \"https://finanzas.firztnet.es\"", "Central: dirección de Finanzas"), ("\"talleres\": \"https://talleres.firztnet.es\"", "Central: dirección de Talleres"), ("\"parking\": \"https://parking.firztnet.es\"", "Central: dirección de Parking"), ("\"viajes\": \"https://viajes.firztnet.es\"", "Central: dirección de Viajes"), ("def clientes_taller", "Central: clientes del taller en el tablero"), ("def cobros_todos(", "Central: Cobros con todos los clientes por apartados")],
+    "app/cobros.py": [("def registrar(", "Central: cobros con número único"), ("def consultar(", "Central: pagos en revisión")],
     "app/routes/central_ingresos.py": [("def ingresos(", "Central: Ingresos por sección y por cliente")],
     "app/salud.py": [("def comprobar_todo", "Central: la vigilancia de los sistemas")],
     "app/routes/flota.py": [("flota_bp", "Flota")],

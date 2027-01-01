@@ -26,6 +26,7 @@ from datetime import date, datetime, timedelta
 from flask import Blueprint, jsonify, request, send_file
 
 from app import db, limiter
+from app.horario import hoy_madrid
 from app.models import LocalCliente, PosEquipo, PosPrueba, PosTienda, PosVersion, Venta
 
 pos_bp = Blueprint("pos", __name__)
@@ -133,7 +134,7 @@ def _fecha(texto):
 
 def licencia_de(t, machine_id, manual=False):
     """La licencia firmada de un equipo, según cómo esté la tienda hoy."""
-    hoy = date.today()
+    hoy = hoy_madrid()
     ahora = datetime.utcnow()
     if t.estado in ("suspendida", "baja"):
         tipo, hasta = "bloqueada", hoy - timedelta(days=1)
@@ -143,6 +144,9 @@ def licencia_de(t, machine_id, manual=False):
         tipo, hasta = "unico", None
     else:
         tipo, hasta = "cuota", (t.pagado_hasta or hoy) + timedelta(days=t.dias_gracia or 0)
+        from app.cobros import DIAS_PROTECCION, proteger
+        if t.slug in proteger("pos", hoy):  # tiene un pago cobrado sin aplicar: no se bloquea mientras lo resuelves
+            hasta = max(hasta, hoy + timedelta(days=DIAS_PROTECCION))
     # Cuota y prueba: tiene que hablar con Central de vez en cuando (no si se activó a mano, sin internet)
     conexion = None if (tipo == "unico" or manual) else (ahora + timedelta(days=t.dias_sin_conexion or 15)).isoformat(timespec="seconds") + "Z"
     # Extras contratados (Veri*Factu…): van firmados, así la tienda no puede activárselos por su cuenta
@@ -191,7 +195,7 @@ def _del_token():
 def sincronizar_ficha(t):
     """La tienda aparece en «Clientes de sistemas» y cuenta en el cuadro de mando como cualquier otro cliente."""
     from app.routes.central import _anotar_evento, _avisar_fin_de_prueba
-    hoy = date.today()
+    hoy = hoy_madrid()
     l = LocalCliente.query.filter_by(sistema="pos", slug=t.slug).first()
     nuevo = l is None
     if nuevo:
@@ -280,11 +284,11 @@ def prueba():
     p = PosPrueba.query.filter_by(machine_id=machine).first()
     if p:
         t = PosTienda.query.get(p.tienda_id) if p.tienda_id else None
-        if not t or t.estado != "prueba" or (t.prueba_hasta and t.prueba_hasta < date.today()):
+        if not t or t.estado != "prueba" or (t.prueba_hasta and t.prueba_hasta < hoy_madrid()):
             return jsonify({"error": "Este ordenador ya usó su prueba gratuita. Pide tu código a Firztnet."}), 400
     else:
         t = PosTienda(slug=_slug(negocio), nombre=negocio, estado="prueba", modo="cuota",
-                      prueba_hasta=date.today() + timedelta(days=DIAS_PRUEBA), notas="Empezó con la prueba gratis desde el POS")
+                      prueba_hasta=hoy_madrid() + timedelta(days=DIAS_PRUEBA), notas="Empezó con la prueba gratis desde el POS")
         db.session.add(t)
         db.session.flush()
         db.session.add(PosPrueba(machine_id=machine, negocio=negocio, tienda_id=t.id))
@@ -369,7 +373,7 @@ def parte():
     oferta = _actualizacion_para(e)
     if oferta:
         respuesta["actualizacion"] = oferta
-    if t.estado == "activa" and t.modo == "cuota" and t.pagado_hasta and t.pagado_hasta < date.today():
+    if t.estado == "activa" and t.modo == "cuota" and t.pagado_hasta and t.pagado_hasta < hoy_madrid():
         limite = t.pagado_hasta + timedelta(days=t.dias_gracia or 0)
         respuesta["aviso"] = f"Tu cuota está pendiente. El programa seguirá funcionando hasta el {limite.strftime('%d/%m/%Y')}."
     return jsonify(respuesta)
@@ -845,7 +849,7 @@ def _carpeta_copias(e):
 
 def _tienda_dict(t, completa=False):
     equipos = t.equipos.order_by(PosEquipo.id).all()
-    hoy = date.today()
+    hoy = hoy_madrid()
     d = {
         "id": t.id, "slug": t.slug, "nombre": t.nombre, "nif": t.nif, "estado": t.estado, "modo": t.modo,
         "cuota": (t.cuota_cents or 0) / 100, "pagado_hasta": t.pagado_hasta.isoformat() if t.pagado_hasta else None,
@@ -907,7 +911,7 @@ def _leer_tienda(t, data):
         if campo in data:
             setattr(t, campo, _fecha(data[campo]))
     if t.modo == "cuota" and t.estado == "activa" and not t.pagado_hasta:
-        t.pagado_hasta = _sumar_meses(date.today(), 1)
+        t.pagado_hasta = _sumar_meses(hoy_madrid(), 1)
 
 
 @pos_bp.get("/estado")
@@ -977,6 +981,8 @@ def borrar_tienda(tid):
         EventoCliente.query.filter_by(local_id=l.id).delete()
         InformeMensual.query.filter_by(local_id=l.id).delete()
         SistemaVigilado.query.filter_by(local_id=l.id).delete()
+        from app import cobros
+        cobros.cerrar_de(l)
         db.session.delete(l)
     db.session.delete(t)
     _foto_del_dia_segura()
@@ -1014,35 +1020,48 @@ def ver_codigo(tid):
 
 @pos_bp.post("/tiendas/<int:tid>/pago")
 def registrar_pago(tid):
-    """Te ha pagado: la cuota avanza los meses pagados y queda apuntado como venta cobrada."""
+    """Te ha pagado: la cuota avanza los meses pagados y queda apuntado como venta cobrada, todo a la vez.
+    Mandar dos veces el mismo «id_operacion» es un solo pago."""
+    from app import cobros
     t = PosTienda.query.get_or_404(tid)
     data = request.get_json(silent=True) or {}
     try:
         meses = max(1, min(24, int(data.get("meses") or 1)))
         importe = round(float(str(data.get("importe") or (t.cuota_cents or 0) / 100 * meses).replace(",", ".")), 2)
-    except ValueError:
+    except (ValueError, TypeError, OverflowError):
         return jsonify({"error": "Importe no válido"}), 400
-    if importe < 0 or importe > 100000:
+    if not 0 <= importe <= 100000:
         return jsonify({"error": "Importe no válido"}), 400
-    hoy = date.today()
-    if t.modo == "cuota":
-        desde = t.pagado_hasta if (t.pagado_hasta and t.pagado_hasta >= hoy) else hoy
-        t.pagado_hasta = _sumar_meses(desde, meses)
-    if t.estado in ("prueba", "suspendida"):
-        t.estado = "activa"
-    metodo = (data.get("metodo") or "").strip()[:40]
-    if importe > 0:
-        from app.horario import hoy_madrid
-        concepto = f"{'Cuota' if t.modo == 'cuota' else 'Licencia'} Punto de venta · {t.nombre}"
-        if t.modo == "cuota":
-            concepto += f" · {meses} mes(es) hasta {t.pagado_hasta.strftime('%d/%m/%Y')}"
+    metodo = str(data.get("metodo") or "").strip()[:40]
+    hoy = hoy_madrid()
+    try:
+        clave = cobros.leer_clave(data.get("id_operacion"))
         ficha = LocalCliente.query.filter_by(sistema="pos", slug=t.slug).first()
-        db.session.add(Venta(negocio="firztweb", tipo="sistema", cliente_nombre=t.nombre[:150], importe=importe, cobrado=True,
-                             sistema="pos", local_id=ficha.id if ficha else None,
-                             fecha=hoy_madrid(), descripcion=concepto + (f" · {metodo}" if metodo else "")))
-    sincronizar_ficha(t)
-    db.session.commit()
-    return jsonify(_tienda_dict(t))
+        if not ficha:
+            sincronizar_ficha(t)
+            db.session.commit()
+            ficha = LocalCliente.query.filter_by(sistema="pos", slug=t.slug).first()
+        venta = Venta(negocio="firztweb", tipo="sistema", cliente_nombre=t.nombre[:150], importe=importe, cobrado=True,
+                      sistema="pos", local_id=ficha.id, fecha=hoy) if importe > 0 else None
+
+        def aplicar(_):
+            t = PosTienda.query.get(tid)
+            if t.modo == "cuota":
+                desde = t.pagado_hasta if (t.pagado_hasta and t.pagado_hasta >= hoy) else hoy
+                t.pagado_hasta = _sumar_meses(desde, meses)
+            if t.estado in ("prueba", "suspendida"):
+                t.estado = "activa"
+            if venta is not None:
+                concepto = f"{'Cuota' if t.modo == 'cuota' else 'Licencia'} Punto de venta · {t.nombre}"
+                if t.modo == "cuota":
+                    concepto += f" · {meses} mes(es) hasta {t.pagado_hasta.strftime('%d/%m/%Y')}"
+                venta.descripcion = concepto + (f" · {metodo}" if metodo else "")
+            sincronizar_ficha(t)
+            return True, t.pagado_hasta.isoformat() if t.modo == "cuota" else ""
+        cobros.registrar(ficha.id, venta, clave, meses, round(importe * 100), metodo, hoy, aplicar)
+    except cobros.ErrorCobro as e:
+        return jsonify({"error": str(e)}), e.codigo
+    return jsonify(_tienda_dict(PosTienda.query.get(tid)))
 
 
 @pos_bp.post("/equipos/<int:eid>/desactivar")

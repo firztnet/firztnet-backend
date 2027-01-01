@@ -473,6 +473,8 @@ def recibir_locales():
     vistos = recibir(sistema, locales)
     from app.salud import anotar_contacto
     anotar_contacto(sistema)
+    from app import cobros
+    cobros.anotar_capacidades(sistema, data)
     if "copia_sistema" in data:  # copias de seguridad vigiladas
         from app.routes.central_extra import guardar_copia_sistema
         guardar_copia_sistema(sistema, data["copia_sistema"])
@@ -483,6 +485,9 @@ def recibir_locales():
     if sistema in SISTEMAS_COBRO:  # y cuántos aparatos pueden cobrar, solo en los clientes en que lo hayas puesto
         cobro = {l.slug: cobro_para_su_sistema(l) for l in LocalCliente.query.filter_by(sistema=sistema).all() if l.slug in vistos}
         respuesta["cobro"] = {k: v for k, v in cobro.items() if v}
+    protegidos = cobros.proteger(sistema, hoy_madrid())  # tienen un pago cobrado sin confirmar: que no los corte
+    if protegidos:
+        respuesta["proteger"] = protegidos
     return jsonify(respuesta)
 
 
@@ -768,6 +773,21 @@ def ingreso_mensual(l):
     return cuota_base(l) + extras_mensuales(l)
 
 
+def meses_cuota(l):
+    """Cuántos meses cubre una cuota suya: lo que su sistema adelanta con cada pago."""
+    return PERIODO_MESES.get((_json(l.uso_json, None) or {}).get("periodo") or "mensual", 1)
+
+
+def cuota_de_cobro(l):
+    """Lo que hay que cobrarle en cada renovación: si paga por años, el año entero (no la doceava parte)."""
+    meses = meses_cuota(l)
+    if meses == 1:
+        return ingreso_mensual(l)
+    cuota = (_json(l.uso_json, None) or {}).get("cuota_cents") or 0
+    suya = l.cuota_manual_cents * meses if l.cuota_manual_cents is not None else (int(round(cuota)) if isinstance(cuota, (int, float)) else 0)
+    return suya + extras_mensuales(l) * meses
+
+
 def _anotar_evento(l, nuevo, antes, despues=None):
     from app.models import EventoCliente
     despues = despues or l.estado
@@ -840,7 +860,7 @@ def cuadro_de_mando():
             proximos.append({"id": l.id, "nombre": l.nombre, "sistema": l.sistema, "tipo": "prueba", "dias": l.dias, "fecha": l.prueba_hasta, "telefono": l.contacto_telefono})
         elif l.estado == "activo" and l.renueva and l.dias is not None and l.dias <= 14:
             proximos.append({"id": l.id, "nombre": l.nombre, "sistema": l.sistema, "tipo": "vencida" if l.renovacion_vencida or l.dias < 0 else "renovacion",
-                             "dias": l.dias, "fecha": l.renueva, "telefono": l.contacto_telefono, "importe_cents": ingreso_mensual(l)})
+                             "dias": l.dias, "fecha": l.renueva, "telefono": l.contacto_telefono, "importe_cents": cuota_de_cobro(l)})
     proximos.sort(key=lambda p: p["dias"])
 
     # Ayuda: abiertas y tiempo medio de primera respuesta (últimos 90 días)

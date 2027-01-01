@@ -68,7 +68,7 @@ def contar(http, modelo, **filtro):
 
 # ---------- Cobros (entrega 2) ----------
 
-@pendiente("2.1", "C2: pulsar dos veces cobra dos veces")
+# Arreglado en la entrega 2 · C2: pulsar dos veces cobra dos veces
 def test_repetir_el_mismo_cobro_no_lo_duplica(http, a, sistemas):
     mandar(http, "parking", [ficha("parking", 1)])
     i = clientes(http, a)["parking-1"]["id"]
@@ -77,7 +77,7 @@ def test_repetir_el_mismo_cobro_no_lo_duplica(http, a, sistemas):
     assert contar(http, Venta, local_id=i) == 1 and len(sistemas.pagos) == 1
 
 
-@pendiente("2.1", "C2: ocho cobros iguales a la vez")
+# Arreglado en la entrega 2 · C2: ocho cobros iguales a la vez
 def test_ocho_cobros_iguales_a_la_vez_son_uno(http, a, sistemas):
     mandar(http, "parking", [ficha("parking", 1)])
     i = clientes(http, a)["parking-1"]["id"]
@@ -95,7 +95,7 @@ def test_ocho_cobros_iguales_a_la_vez_son_uno(http, a, sistemas):
     assert contar(http, Venta, local_id=i) == 1 and len(sistemas.pagos) == 1
 
 
-@pendiente("2.2", "C2: si se pierde la respuesta, «Aplicar» vuelve a pagar")
+# Arreglado en la entrega 2 · C2: si se pierde la respuesta, «Aplicar» vuelve a pagar
 @pytest.mark.parametrize("sistema", ["hosteleria", "logistica", "peluquerias"])
 def test_una_respuesta_perdida_no_paga_dos_veces(http, a, sistemas, sistema):
     mandar(http, sistema, [ficha(sistema, 1)])
@@ -108,17 +108,15 @@ def test_una_respuesta_perdida_no_paga_dos_veces(http, a, sistemas, sistema):
     assert len(sistemas.pagos) == 1
 
 
-@pendiente("2.1", "N3: el segundo cobro pendiente tapa al primero")
+# Arreglado en la entrega 2 · N3: el segundo cobro pendiente tapa al primero
 def test_dos_cobros_sin_aplicar_se_recuerdan_los_dos(http, a, sistemas):
     mandar(http, "talleres", [ficha("talleres", 1)])
     i = clientes(http, a)["talleres-1"]["id"]
     sistemas.modo["talleres"] = "caido"
     cobrar(http, a, i, 30)
     cobrar(http, a, i, 90, cuotas=3)
-    with http.application.app_context():
-        guardado = json.dumps(db.session.get(LocalCliente, i).pago_sin_aplicar_json)
-        exigir("90" in guardado)
-    assert "30" in guardado
+    fila = next(c for c in http.get("/api/central/cobros/todos", headers=a).get_json()["clientes"] if c["id"] == i)
+    assert [p["importe_cents"] for p in fila["pagos"]] == [3000, 9000]
 
 
 # Arreglado en la entrega 1 · N6: paga, no se reactiva y nadie avisa
@@ -137,7 +135,7 @@ def test_si_paga_y_no_se_puede_reactivar_te_enteras(http, a, sistemas, telegram,
     assert telegram
 
 
-@pendiente("2.9", "I9: pide la doceava parte de una cuota anual")
+# Arreglado en la entrega 2 · I9: pide la doceava parte de una cuota anual
 def test_la_cuota_anual_se_pide_entera(http, a):
     vence = (date.today() + timedelta(days=3)).isoformat()
     mandar(http, "finanzas", [ficha("finanzas", 1, dias=3, renueva=vence, uso={"cuota_cents": 36000, "periodo": "anual"})])

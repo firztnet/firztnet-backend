@@ -9,9 +9,9 @@ from datetime import datetime, timedelta
 
 from flask import jsonify, request
 
-from app import db, limiter
+from app import cobros, db, limiter
 from app.models import ConfiguracionNegocio, CopiaSistema, LocalCliente, PeticionAyuda, PlantillaAyuda, Venta
-from app.routes.central import NOMBRE_SISTEMA, _json, central_bp, ingreso_mensual
+from app.routes.central import NOMBRE_SISTEMA, _json, central_bp, cuota_de_cobro, ingreso_mensual, meses_cuota
 
 VIVOS = ("prueba", "activo")
 
@@ -225,14 +225,14 @@ def proximos_cobros(dias=30):
     for l in LocalCliente.query.filter(LocalCliente.estado == "activo").all():
         if not leer_fecha(l.renueva) or l.dias is None or l.dias > dias:
             continue
-        importe = ingreso_mensual(l)
+        importe = cuota_de_cobro(l)
         texto = _texto_recordatorio(l, importe)
         telefono = "".join(ch for ch in (l.contacto_telefono or "") if ch.isdigit())
         if len(telefono) == 9:
             telefono = "34" + telefono
         lista.append({
             "id": l.id, "nombre": l.nombre, "sistema": l.sistema, "renueva": l.renueva, "dias": l.dias,
-            "vencida": bool(l.renovacion_vencida or l.dias < 0), "importe_cents": importe,
+            "vencida": bool(l.renovacion_vencida or l.dias < 0), "importe_cents": importe, "meses_cuota": meses_cuota(l),
             "contacto_nombre": l.contacto_nombre, "contacto_email": l.contacto_email, "contacto_telefono": l.contacto_telefono,
             "texto": texto, "whatsapp": f"https://wa.me/{telefono}?text={urllib.parse.quote(texto)}" if len(telefono) >= 11 else None,
         })
@@ -263,17 +263,38 @@ def _grupo_cobro(l):
     return "proximos" if l.dias <= 30 else "al_dia"
 
 
+def _pagos_por_cliente():
+    """Los pagos sin confirmar de cada cliente y el último cobro que le apuntaste (para no apuntarlo dos veces)."""
+    from app.models import OperacionCobro
+    pagos, ultimos = {}, {}
+    for o in OperacionCobro.query.filter(OperacionCobro.estado.in_(cobros.ABIERTOS)).order_by(OperacionCobro.id).all():
+        pagos.setdefault(o.local_id, []).append(o)
+    for v in Venta.query.filter(Venta.local_id.isnot(None), Venta.cobrado.is_(True)).order_by(Venta.fecha, Venta.id).all():
+        ultimos[v.local_id] = {"fecha": v.fecha.isoformat(), "importe_cents": round((v.importe or 0) * 100)}
+    return pagos, ultimos
+
+
+def _pendiente_antiguo(pagos):
+    """El pago sin confirmar más antiguo, como lo espera el panel anterior."""
+    if not pagos:
+        return None
+    o = pagos[0]
+    return {"cuotas": o.cuotas, "importe": o.importe_cents / 100, "metodo": o.metodo, "fecha": o.fecha.isoformat(), "motivo": o.motivo}
+
+
 @central_bp.get("/cobros/todos")
 def cobros_todos():
     """Todos los clientes que pagan o van a pagar, por apartados: los que deben, los próximos 30 días,
     los que están al día, los que están en prueba y los que no tienen fecha de renovación."""
     from app.horario import leer_fecha
+    cobros.poner_en_orden()
+    pagos, ultimos = _pagos_por_cliente()
     clientes = []
     for l in LocalCliente.query.all():
         grupo = _grupo_cobro(l)
         if not grupo:
             continue
-        importe = ingreso_mensual(l)
+        importe = cuota_de_cobro(l)
         texto = whatsapp = None
         if grupo in ("deben", "proximos") and leer_fecha(l.renueva):
             texto = _texto_recordatorio(l, importe)
@@ -287,7 +308,9 @@ def cobros_todos():
             "renueva": l.renueva, "dias": l.dias, "prueba_hasta": l.prueba_hasta, "motivo_suspension": l.motivo_suspension,
             "vencida": grupo == "deben" and l.estado != "suspendido", "importe_cents": importe,
             "contacto_nombre": l.contacto_nombre, "contacto_email": l.contacto_email, "contacto_telefono": l.contacto_telefono,
-            "texto": texto, "whatsapp": whatsapp, "pago_sin_aplicar": _json(l.pago_sin_aplicar_json, None),
+            "texto": texto, "whatsapp": whatsapp, "pago_sin_aplicar": _pendiente_antiguo(pagos.get(l.id)),
+            "pagos": [cobros.a_dict(o) for o in pagos.get(l.id, [])], "ultimo_cobro": ultimos.get(l.id),
+            "importe_mes_cents": ingreso_mensual(l), "meses_cuota": meses_cuota(l),
             "fecha_mala": l.renueva if l.renueva and not leer_fecha(l.renueva) else None,  # su sistema manda una fecha que no se entiende
         })
     clientes.sort(key=lambda c: (c["dias"] is None, c["dias"] if c["dias"] is not None else 0, (c["nombre"] or "").lower()))
@@ -296,7 +319,7 @@ def cobros_todos():
     return jsonify({
         "clientes": clientes,
         "resumen": {
-            "total_mes_cents": sum(c["importe_cents"] for c in clientes if c["estado"] == "activo"),
+            "total_mes_cents": sum(c["importe_mes_cents"] for c in clientes if c["estado"] == "activo"),
             "por_cobrar_cents": sum(c["importe_cents"] for c in deben + proximos),
             "deben": len(deben), "proximos": len(proximos),
         },
@@ -322,9 +345,9 @@ def _url_sistema(sistema):
 
 
 def _pago_tienda_pos(l, cuotas):
-    """El Punto de venta vive aquí mismo, en Central: la cuota de la tienda avanza los meses pagados
-    (igual que «Registrar pago» en su ficha, pero sin apuntar otra venta: ya la apunta «Cobros»).
-    La tienda recibe la licencia renovada en su próxima conexión (cada 10 minutos) y se le quita el aviso."""
+    """El Punto de venta vive aquí mismo, en Central: la cuota de la tienda avanza los meses pagados.
+    No confirma: se guarda a la vez que la venta y la operación. La tienda recibe la licencia renovada en su próxima
+    conexión (cada 10 minutos) y se le quita el aviso."""
     from app.horario import hoy_madrid
     from app.models import PosTienda
     from app.routes.pos import _sumar_meses, sincronizar_ficha
@@ -339,109 +362,101 @@ def _pago_tienda_pos(l, cuotas):
     if t.estado == "prueba":
         t.estado = "activa"
     sincronizar_ficha(t)
-    db.session.commit()
     return True, t.pagado_hasta.isoformat()
 
 
-def avisar_pago_al_sistema(l, cuotas, importe, metodo):
-    """Le dice al sistema del cliente que ha pagado, para que adelante su renovación él solo.
-    Devuelve (True, nueva_fecha) o (False, motivo). Nunca lanza: si falla, el cobro ya está apuntado."""
-    import requests
-    from app.routes.central import _claves
-    if l.sistema == "pos":
-        return _pago_tienda_pos(l, cuotas)
-    url, clave = _url_sistema(l.sistema), _claves().get(l.sistema)
-    if not url or not clave:
-        return False, "Ese sistema todavía no recibe los cobros desde aquí"
-    try:
-        r = requests.post(url + RUTA_PAGO.get(l.sistema, "/api/central/pago"), timeout=12,
-                          json={"slug": l.slug, "cuotas": cuotas, "importe": importe, "metodo": metodo},
-                          headers={"X-Firztnet-Clave": clave, "User-Agent": "FirztnetCentral"})
-        datos = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
-    except Exception:  # noqa: BLE001
-        return False, "No se pudo contactar con su sistema"
-    if r.status_code != 200 or not datos.get("renueva"):
-        return False, (datos.get("error") or datos.get("detail") or f"Su sistema respondió con un error ({r.status_code})")
-    return True, datos["renueva"]
+def _respuesta_cobro(op, repetido=False):
+    """Cómo ha quedado un cobro. Los primeros campos son los de siempre: el panel anterior sigue funcionando."""
+    ok = op.estado == "aplicado"
+    motivo = None if ok else (op.motivo or "Se está mandando a su sistema")
+    return {"ok": True, "venta_id": op.venta_id, "sistema_actualizado": ok, "reactivado": bool(getattr(op, "_reactivado", False)),
+            "renueva": op.renueva if ok else None, "motivo": motivo, "estado": op.estado, "referencia": op.referencia,
+            "operacion": cobros.a_dict(op), **({"repetido": True} if repetido else {})}
 
 
-def _pago_aplicado(l, renueva):
-    """Su sistema ya ha adelantado la renovación: la ficha se pone al día ya (sin esperar a la siguiente lista)."""
-    from app.horario import hoy_madrid, leer_fecha
-    l.renueva = str(renueva)[:10]
-    vence = leer_fecha(l.renueva)
-    if vence:
-        l.dias = (vence - hoy_madrid()).days
-    l.renovacion_vencida = False
-    if l.estado in ("prueba", "prueba_vencida"):
-        l.estado = "activo"
-    l.pago_sin_aplicar_json = None
-    db.session.commit()
-    reactivar_tras_pago(l)
+@central_bp.errorhandler(cobros.ErrorCobro)
+def _error_de_cobro(e):
+    return jsonify({"error": str(e)}), e.codigo
+
+
+@central_bp.get("/pagos")
+def ver_pagos():
+    """Los pagos sin confirmar, los últimos y lo que no cuadra con cada sistema."""
+    from app.models import OperacionCobro
+    cobros.poner_en_orden()
+    abiertos = OperacionCobro.query.filter(OperacionCobro.estado.in_(cobros.ABIERTOS)).order_by(OperacionCobro.id).all()
+    ultimos = OperacionCobro.query.filter(OperacionCobro.estado.notin_(cobros.ABIERTOS)).order_by(OperacionCobro.id.desc()).limit(30).all()
+    return jsonify({"abiertos": [cobros.a_dict(o, True) for o in abiertos], "ultimos": [cobros.a_dict(o) for o in ultimos],
+                    "diferencias": cobros.diferencias()})
+
+
+@central_bp.post("/pagos/<int:op_id>/<accion>")
+@limiter.limit("30 per minute")
+def mover_pago(op_id, accion):
+    """enviar (se sabe que no está) · consultar (que conteste su sistema) · aplicado / no-esta (lo que has visto en su panel)."""
+    hacer = {"enviar": lambda: cobros.reenviar(op_id), "consultar": lambda: cobros.consultar(op_id),
+             "aplicado": lambda: cobros.decidir(op_id, "aplicado"), "no-esta": lambda: cobros.decidir(op_id, "no_esta")}.get(accion)
+    if not hacer:
+        return jsonify({"error": "Esa acción no existe"}), 404
+    return jsonify(_respuesta_cobro(hacer()))
 
 
 @central_bp.post("/cobros/<int:local_id>/aplicar")
 def aplicar_cobro(local_id):
-    """El cobro ya está en «Ventas» pero su sistema no lo recibió (estaba caído, sin conexión…):
-    se le vuelve a mandar. No apunta otra venta."""
+    """El botón «Aplicar el pago» del panel anterior. Un pago del que no se sabe si llegó no se manda otra vez a ciegas."""
     l = LocalCliente.query.get_or_404(local_id)
-    pendiente = _json(l.pago_sin_aplicar_json, None)
-    if not pendiente:
+    cobros.poner_en_orden()
+    pendientes = cobros.abiertas(l)
+    if not pendientes:
         return jsonify({"error": "Este cliente no tiene ningún pago pendiente de aplicar"}), 400
-    ok, dato = avisar_pago_al_sistema(l, int(pendiente.get("cuotas") or 1), float(pendiente.get("importe") or 0), pendiente.get("metodo") or "")
-    if not ok:
-        pendiente["motivo"] = str(dato)[:200]
-        l.pago_sin_aplicar_json = json.dumps(pendiente, ensure_ascii=False)
-        db.session.commit()
-        return jsonify({"ok": False, "error": dato}), 502
-    _pago_aplicado(l, dato)
-    return jsonify({"ok": True, "renueva": dato, "reactivado": bool(getattr(l, "_reactivado", False))})
+    op = pendientes[0]
+    op = cobros.consultar(op.id) if op.estado == "revision" else cobros.reenviar(op.id)
+    if op.estado != "aplicado":
+        return jsonify({"ok": False, "error": op.motivo}), 502
+    return jsonify({"ok": True, "renueva": op.renueva, "reactivado": bool(getattr(op, "_reactivado", False))})
 
 
 @central_bp.post("/cobros/<int:local_id>/descartar-pendiente")
 def descartar_pago_pendiente(local_id):
-    """Ya lo has arreglado a mano en su panel: se quita la marca roja (la venta sigue en «Ventas»)."""
+    """El botón «Ya lo arreglé» del panel anterior: el pago más antiguo queda como aplicado a mano."""
     l = LocalCliente.query.get_or_404(local_id)
-    l.pago_sin_aplicar_json = None
-    db.session.commit()
+    cobros.poner_en_orden()
+    for op in cobros.abiertas(l)[:1]:
+        cobros.decidir(op.id, "aplicado")
     return jsonify({"ok": True})
 
 
 @central_bp.post("/cobros/<int:local_id>/registrar")
 def registrar_cobro(local_id):
-    """Apunta que el cliente te ha pagado: queda como venta cobrada en «Ventas» y, si su sistema lo
-    admite, su renovación se adelanta sola las cuotas pagadas (sin entrar en su panel)."""
+    """Apunta que el cliente te ha pagado: la venta cobrada y la operación se guardan juntas y, después, se manda a su
+    sistema para que adelante la renovación. Mandar dos veces el mismo «id_operacion» es un solo cobro."""
     l = LocalCliente.query.get_or_404(local_id)
     data = request.get_json(silent=True) or {}
     try:
         importe = round(float(str(data.get("importe", "")).replace(",", ".")), 2)
         cuotas = max(1, min(24, int(data.get("cuotas") or 1)))
-    except ValueError:
+    except (ValueError, TypeError, OverflowError):
         return jsonify({"error": "Importe no válido"}), 400
-    if importe <= 0 or importe > 100000:
+    if not 0 < importe <= 100000:
         return jsonify({"error": "Importe no válido"}), 400
-    metodo = (data.get("metodo") or "").strip()[:40]
+    metodo = str(data.get("metodo") or "").strip()[:40]
+    clave = cobros.leer_clave(data.get("id_operacion"))
+    cobros.poner_en_orden()
     from app.horario import hoy_madrid
     # Sus datos fiscales, tal como los tiene en su panel (Ajustes → Empresa): la venta queda a nombre de su empresa
     empresa = (_json(l.uso_json, None) or {}).get("empresa") or {}
     razon = str(empresa.get("razon_social") or "").strip()
     nif = str(empresa.get("nif") or "").strip()
     fiscal = (f" · {razon}" if razon and razon != l.nombre else "") + (f" · NIF {nif}" if nif else "")
-    v = Venta(negocio="firztweb", tipo="sistema", cliente_nombre=(razon or l.nombre)[:150], importe=importe, cobrado=True, fecha=hoy_madrid(),
+    hoy = hoy_madrid()
+    v = Venta(negocio="firztweb", tipo="sistema", cliente_nombre=(razon or l.nombre)[:150], importe=importe, cobrado=True, fecha=hoy,
               sistema=l.sistema, local_id=l.id,
               descripcion=f"Cuota de {NOMBRE_SISTEMA.get(l.sistema, l.sistema)} · {l.nombre}{fiscal}" + (f" · {cuotas} cuota(s)" if cuotas > 1 else "") + (f" · {metodo}" if metodo else ""))
-    db.session.add(v)
-    db.session.commit()
-    ok, dato = avisar_pago_al_sistema(l, cuotas, importe, metodo)
-    if ok:
-        _pago_aplicado(l, dato)
-    else:
-        # Queda apuntado: en «Cobros» sale en rojo con el botón «Aplicar el pago» (sin apuntar otra venta)
-        l.pago_sin_aplicar_json = json.dumps({"cuotas": cuotas, "importe": importe, "metodo": metodo,
-                                              "fecha": hoy_madrid().isoformat(), "motivo": str(dato)[:200]}, ensure_ascii=False)
-        db.session.commit()
-    return jsonify({"ok": True, "venta_id": v.id, "sistema_actualizado": ok, "reactivado": bool(ok and getattr(l, "_reactivado", False)),
-                    "renueva": dato if ok else None, "motivo": None if ok else dato}), 201
+    de_aqui = (lambda ficha: _pago_tienda_pos(ficha, cuotas)) if l.sistema == "pos" else None
+    op, nueva = cobros.registrar(local_id, v, clave, cuotas, round(importe * 100), metodo, hoy, de_aqui)
+    if nueva and op.estado == "enviando":
+        op = cobros.enviar(op)
+    return jsonify(_respuesta_cobro(op, not nueva)), 201 if nueva else 200
 
 
 @central_bp.post("/cobros/<int:local_id>/correo")
@@ -459,7 +474,7 @@ def recordatorio_por_correo(local_id):
         return jsonify({"error": "Falta configurar RESEND_API_KEY en Railway"}), 400
     remitente = os.environ.get("EMAIL_REMITENTE", "onboarding@resend.dev")
     conf = ConfiguracionNegocio.query.first()
-    texto = _texto_recordatorio(l, ingreso_mensual(l))
+    texto = _texto_recordatorio(l, cuota_de_cobro(l))
     cuerpo = {"from": f"Firztnet <{remitente}>", "to": [l.contacto_email], "reply_to": (conf.email if conf and conf.email else "contacto@firztnet.es"),
               "subject": f"Recordatorio de tu cuota de Firztnet · {l.nombre}", "text": texto}
     peticion = urllib.request.Request("https://api.resend.com/emails", data=json.dumps(cuerpo).encode("utf-8"), method="POST",
@@ -671,6 +686,7 @@ def _quitar_ficha_de_central(l):
         SistemaVigilado.query.filter(SistemaVigilado.id.in_(vigilados)).delete(synchronize_session=False)
     EventoCliente.query.filter_by(local_id=l.id).delete()
     InformeMensual.query.filter_by(local_id=l.id).delete()
+    cobros.cerrar_de(l)
     db.session.delete(l)
     try:
         from app.routes.central import _foto_del_dia
@@ -868,8 +884,8 @@ def _avisado_el(l):
 
 def _pago_en_camino(l, vence):
     """Por qué podría estar pagado ya, o None. Ante la duda, no se suspende."""
-    if l.pago_sin_aplicar_json:
-        return "Tiene un pago cobrado sin aplicar: aplícalo en Cobros"
+    if l.pago_sin_aplicar_json or cobros.abiertas(l):
+        return "Tiene un pago cobrado sin confirmar: resuélvelo en Cobros"
     v = (Venta.query.filter(Venta.local_id == l.id, Venta.cobrado.is_(True), Venta.fecha >= vence - timedelta(days=DIAS_PAGO_ANTICIPADO))
          .order_by(Venta.fecha.desc()).first())
     return f"Tiene un cobro apuntado el {v.fecha.strftime('%d/%m/%Y')}: comprueba si es de esta cuota" if v else None
@@ -940,7 +956,7 @@ def _texto_aviso_impago(l, suspende_el):
     fecha = leer_fecha(l.renueva).strftime("%d/%m/%Y")
     texto = (f"{'Hola ' + nombre + ',' if nombre else 'Hola,'} te escribimos de Firztnet: la cuota de tu sistema de "
              f"{NOMBRE_SISTEMA.get(l.sistema, l.sistema)} ({l.nombre}) venció el {fecha}")
-    importe = ingreso_mensual(l)
+    importe = cuota_de_cobro(l)
     if importe:
         texto += f" ({_euros(importe)})"
     texto += f". Si no está pagada antes del {datetime.fromisoformat(suspende_el).strftime('%d/%m/%Y')}, el sistema quedará suspendido hasta que se pague."
@@ -1080,12 +1096,12 @@ def lista_impagos():
         if l.estado == "suspendido" and l.suspendido_por_impago:
             filas.append({"id": l.id, "nombre": l.nombre, "sistema": l.sistema, "renueva": l.renueva, "atraso": None,
                           "suspende_el": None, "accion": "suspendido", "motivo_no": None, "exento": bool(l.impago_exento),
-                          "importe_cents": ingreso_mensual(l), "avisado": bool(_avisado_el(l)), "avisado_el": _avisado_el(l).isoformat() if _avisado_el(l) else None, "reactivacion_pendiente": l in pendientes})
+                          "importe_cents": cuota_de_cobro(l), "avisado": bool(_avisado_el(l)), "avisado_el": _avisado_el(l).isoformat() if _avisado_el(l) else None, "reactivacion_pendiente": l in pendientes})
             continue
         plan = _plan_impago(l, conf, hoy, cuarentena)
         if plan:
             filas.append({"id": l.id, "nombre": l.nombre, "sistema": l.sistema, "renueva": l.renueva, **plan, "exento": bool(l.impago_exento),
-                          "importe_cents": ingreso_mensual(l), "avisado": bool(_avisado_el(l)), "avisado_el": _avisado_el(l).isoformat() if _avisado_el(l) else None})
+                          "importe_cents": cuota_de_cobro(l), "avisado": bool(_avisado_el(l)), "avisado_el": _avisado_el(l).isoformat() if _avisado_el(l) else None})
     orden = {"suspender": 0, "avisar": 1, "esperar": 2, "nada": 3, "suspendido": 4}
     filas.sort(key=lambda f: (orden[f["accion"]], -(f["atraso"] or 0)))
     return {"config": conf, "clientes": filas, "pasa": limites_impago([l for l in LocalCliente.query.filter(LocalCliente.id.in_([f["id"] for f in filas if f["accion"] == "suspender"])).all()], conf, hoy),

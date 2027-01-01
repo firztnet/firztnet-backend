@@ -335,7 +335,8 @@ def _programar_vigilancia(app):
     def _avisos_de_la_manana():
         with app.app_context():
             from app.routes.central_extra import aviso_diario_cobros, aviso_diario_copias, retirar_avisos_caducados, tarea_diaria_impagos
-            for tarea in (aviso_diario_cobros, tarea_diaria_impagos, aviso_diario_copias, retirar_avisos_caducados):
+            from app.cobros import aviso_diario_pagos
+            for tarea in (aviso_diario_cobros, aviso_diario_pagos, tarea_diaria_impagos, aviso_diario_copias, retirar_avisos_caducados):
                 try:
                     tarea()
                 except Exception as e:  # un aviso que falla nunca tumba el servidor
@@ -359,6 +360,17 @@ def _programar_vigilancia(app):
                 db.session.rollback()
                 print("Reactivaciones:", e)
     vigilancia.add_job(_reactivar, "interval", minutes=10, max_instances=1, coalesce=True)
+
+    # Cada 10 minutos: envíos cortados a mitad y pagos en revisión que su propio sistema puede aclarar
+    def _pagos():
+        with app.app_context():
+            from app.cobros import revisar_pagos
+            try:
+                revisar_pagos()
+            except Exception as e:
+                db.session.rollback()
+                print("Pagos:", e)
+    vigilancia.add_job(_pagos, "interval", minutes=10, max_instances=1, coalesce=True)
 
     # Cada mañana a las 9:00 (Madrid): cuotas que se renuevan pronto y copias de seguridad atrasadas
     vigilancia.add_job(_avisos_de_la_manana, "cron", hour=9, minute=0, timezone="Europe/Madrid", max_instances=1)
