@@ -50,6 +50,8 @@ def mover(http, a, op, accion):
 def envejecer(http, minutos=20):
     with http.application.app_context():
         antes = datetime.utcnow() - timedelta(minutes=minutos)
+        for c in ContactoSistema.query.filter(ContactoSistema.capacidades_desde.isnot(None)):
+            c.capacidades_desde -= timedelta(minutes=minutos + 1)
         OperacionCobro.query.update({"actualizada": antes, "creada": antes})
         IntentoCobro.query.update({"inicio": antes})
         db.session.commit()
@@ -272,6 +274,21 @@ def test_un_sistema_que_vuelve_atras_deja_de_contar(http, a, sistemas):
     assert ops(http)[0]["estado"] == "revision" and not sistemas.pagos
     mandar(http, "logistica", [ficha("logistica", 1)])
     assert mover(http, a, op, "consultar").status_code == 409
+
+
+def test_un_pago_de_antes_de_actualizar_su_sistema_no_se_repite(http, a, sistemas):
+    """La versión anterior lo aplicó sin guardar el número: la nueva dirá «no consta», pero está."""
+    i, op = dudoso(http, a, sistemas, "hosteleria")
+    sistemas.pagos[0]["id_pago"] = None
+    sistemas.contestan.add("hosteleria")
+    mandar(http, "hosteleria", [ficha("hosteleria", 1)], NUEVO)
+    with http.application.app_context():
+        o = db.session.get(OperacionCobro, op)
+        o.actualizada = datetime.utcnow() - timedelta(minutes=30)
+        db.session.commit()
+    ronda(http)
+    assert mover(http, a, op, "consultar").status_code == 409
+    assert ops(http)[0]["estado"] == "revision" and not ops(http)[0]["contesta"] and len(sistemas.pagos) == 1
 
 
 def test_una_capacidad_vieja_no_vale(http, a, sistemas):

@@ -86,6 +86,16 @@ def sabe_contestar(sistema):
                 and {"pago_unico", "pago_consulta"} <= {x for x in _lista(c.capacidades_json) if isinstance(x, str)})
 
 
+def se_puede_preguntar(op):
+    """Solo por los pagos que se mandaron DESPUÉS de que su sistema supiera contestar. Uno anterior pudo aplicarse sin
+    guardar el número: diría «no consta» y, al repetirlo, sumaría dos."""
+    if op.origen_json or not sabe_contestar(op.sistema):
+        return False
+    desde = _contacto(op.sistema).capacidades_desde
+    envios = [i.inicio for i in op.intentos if i.tipo == "envio"]
+    return not envios or min(envios) >= desde
+
+
 def anotar_capacidades(sistema, data):
     """Con cada lista: qué sabe hacer ese sistema y sus últimos pagos. Si deja de decirlo (volvió a una versión
     anterior), deja de contar con ello."""
@@ -117,7 +127,7 @@ def a_dict(op, intentos=False):
          "cuotas": op.cuotas, "importe_cents": op.importe_cents, "metodo": op.metodo, "fecha": op.fecha.isoformat(),
          "estado": op.estado, "motivo": op.motivo, "renueva_antes": op.renueva_antes, "renueva": op.renueva,
          "resolucion": op.resolucion, "venta_id": op.venta_id, "antiguo": bool(op.origen_json),
-         "contesta": op.estado == "revision" and not op.origen_json and sabe_contestar(op.sistema),
+         "contesta": op.estado == "revision" and se_puede_preguntar(op),
          "decidir_desde": (ultimo + ESPERA_DECISION).isoformat() + "Z"}
     if intentos:
         d["intentos"] = [{"tipo": i.tipo, "fecha": i.inicio.isoformat() + "Z", "resultado": i.resultado, "detalle": i.detalle} for i in op.intentos]
@@ -335,8 +345,8 @@ def consultar(op_id):
     op = db.session.get(OperacionCobro, op_id)
     if not op or op.estado != "revision":
         raise ErrorCobro("Ese pago no está en revisión", 404 if not op else 409)
-    if op.origen_json or not sabe_contestar(op.sistema):
-        raise ErrorCobro("Su sistema todavía no sabe contestar si lo tiene: compruébalo en su panel")
+    if not se_puede_preguntar(op):
+        raise ErrorCobro("Su sistema no puede contestar por este pago: compruébalo en su panel")
     sistema, slug, ref, cuotas, cents = op.sistema, op.slug, op.referencia, op.cuotas, op.importe_cents
     db.session.rollback()
     try:
@@ -447,11 +457,10 @@ def revisar_pagos():
     """Cada 10 minutos: lo que Central dejó a mitad y lo que su sistema puede contestar por sí mismo."""
     poner_en_orden()
     espera = datetime.utcnow() - ENVIO_MAXIMO
-    for op_id, estado, sistema in db.session.query(OperacionCobro.id, OperacionCobro.estado, OperacionCobro.sistema).filter(
-            OperacionCobro.estado.in_(("revision", "no_enviado")), OperacionCobro.origen_json.is_(None),
-            OperacionCobro.actualizada < espera).order_by(OperacionCobro.id).limit(100).all():
-        if not sabe_contestar(sistema):
-            continue
+    casos = [(o.id, o.estado) for o in OperacionCobro.query.filter(
+        OperacionCobro.estado.in_(("revision", "no_enviado")), OperacionCobro.actualizada < espera).order_by(OperacionCobro.id).limit(500)
+        if se_puede_preguntar(o)]
+    for op_id, estado in casos:
         try:
             consultar(op_id) if estado == "revision" else reenviar(op_id)
         except ErrorCobro:
