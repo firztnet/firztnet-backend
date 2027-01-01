@@ -12,8 +12,8 @@ TIPOS_VALIDOS = {"web", "app", "sistema", "afiliado", "otro"}
 @ventas_bp.get("")
 def listar_ventas():
     """Todas las ventas, más recientes primero. Filtrable por negocio
-    con ?negocio=firztweb, y por cobradas/pendientes con ?cobrado=si|no."""
-    query = Venta.query
+    con ?negocio=firztweb, y por cobradas/pendientes con ?cobrado=si|no. Las anuladas, solo con ?anuladas=si."""
+    query = Venta.query.filter(Venta.anulada_en.isnot(None) if request.args.get("anuladas") == "si" else Venta.anulada_en.is_(None))
     negocio = request.args.get("negocio")
     if negocio:
         query = query.filter_by(negocio=negocio)
@@ -113,6 +113,8 @@ def actualizar_venta(venta_id):
     venta = Venta.query.get(venta_id)
     if not venta:
         return jsonify({"error": "Venta no encontrada"}), 404
+    if venta.anulada_en:
+        return jsonify({"error": "Esta venta está anulada: no se puede cambiar"}), 409
 
     data = request.get_json() or {}
     if "cobrado" in data:
@@ -171,11 +173,14 @@ def actualizar_venta(venta_id):
 
 @ventas_bp.delete("/<int:venta_id>")
 def borrar_venta(venta_id):
+    """No se borra: se anula. Deja de contar en todos los totales, pero queda con su motivo."""
     venta = Venta.query.get(venta_id)
     if not venta:
         return jsonify({"error": "Venta no encontrada"}), 404
-    db.session.delete(venta)
-    db.session.commit()
+    if not venta.anulada_en:
+        motivo = str((request.get_json(silent=True) or {}).get("motivo") or "").strip()
+        venta.anulada_en, venta.motivo_anulacion = datetime.utcnow(), (motivo or "Sin motivo")[:200]
+        db.session.commit()
     return jsonify({"ok": True})
 
 
@@ -185,7 +190,7 @@ def resumen_ventas():
     y cuánto sigue pendiente."""
     resultado = {}
     for negocio in NEGOCIOS_VALIDOS:
-        ventas = Venta.query.filter_by(negocio=negocio).all()
+        ventas = Venta.query.filter_by(negocio=negocio, anulada_en=None).all()
         total = sum(v.importe for v in ventas)
         cobrado = sum(v.importe for v in ventas if v.cobrado)
         pendiente = total - cobrado

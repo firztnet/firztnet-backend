@@ -78,8 +78,12 @@ def test_una_copia_se_restaura_entera(central, http, carpeta, tmp_path, monkeypa
     z = tmp_path / "copia.zip"
     z.write_bytes(r.data)
     salida = restaurar(z, tmp_path / "restaurada")
+    # Al terminar la descarga se apunta su resultado: ese último apunte (y la cabeza del registro) no va en la copia
+    def sin_registro(cuentas):
+        return {k: v for k, v in cuentas.items() if k != "auditoria"}
     original = recuento(carpeta / "central.db")
-    assert salida["filas"] == original and sum(original.values()) > 60
+    assert original["auditoria"] == salida["filas"]["auditoria"] + 1
+    assert sin_registro(salida["filas"]) == sin_registro(original) and sum(original.values()) > 60
     assert salida["archivos"] == {"fotos": 1, "firmas": 1}
     assert (tmp_path / "restaurada" / "fotos" / "1_inventada.jpg").read_bytes() == b"foto inventada"
 
@@ -87,7 +91,7 @@ def test_una_copia_se_restaura_entera(central, http, carpeta, tmp_path, monkeypa
     def todo(ruta):
         con = sqlite3.connect(ruta)
         try:
-            return list(con.iterdump())
+            return [x for x in con.iterdump() if not x.startswith('INSERT INTO "auditoria') or "CREATE" in x]
         finally:
             con.close()
     assert todo(tmp_path / "restaurada" / "central.db") == todo(carpeta / "central.db")

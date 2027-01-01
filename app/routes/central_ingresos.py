@@ -91,7 +91,7 @@ def ingresos():
     por_nombre = {(l.sistema, (l.nombre or "").strip().lower()): l for l in locales}
 
     pagos = []  # cada pago: sección, clave del cliente, nombre, fecha, céntimos, concepto, método
-    for v in Venta.query.filter(Venta.cobrado.is_(True)).all():
+    for v in Venta.query.filter(Venta.cobrado.is_(True), Venta.anulada_en.is_(None)).all():
         d = _dia(v.fecha)
         if not d:
             continue

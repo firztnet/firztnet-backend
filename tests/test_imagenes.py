@@ -221,7 +221,7 @@ def test_la_clave_de_avisos_al_movil_guardada_sigue_valiendo(http):
         assert len(webpush._cifrar({"keys": {"p256dh": publica, "auth": "AAAAAAAAAAAAAAAAAAAAAA"}}, b"hola")) > 100
 
 
-def test_la_sesion_abierta_antes_sigue_valiendo(http, monkeypatch):
+def test_las_sesiones_de_antes_dejan_de_valer(http, monkeypatch):
     monkeypatch.setitem(http.application.config, "SECRET_KEY", ANTIGUO["secreto"])
     import jwt
     reloj = datetime(2027, 1, 2, tzinfo=timezone.utc)
@@ -232,7 +232,7 @@ def test_la_sesion_abierta_antes_sigue_valiendo(http, monkeypatch):
             return reloj
     monkeypatch.setattr(jwt.api_jwt, "datetime", Reloj)
     cab = {"Authorization": "Bearer " + ANTIGUO["sesion"]}
-    assert http.get("/api/clientes", headers=cab).status_code == 200
+    assert http.get("/api/clientes", headers=cab).status_code == 401  # entrega 4: hay que volver a entrar una vez
     cabeza, cuerpo, firma = ANTIGUO["sesion"].split(".")
     otra = base64.urlsafe_b64encode(json.dumps({"sub": "otro", "exp": 4102444800}).encode()).decode().rstrip("=")
     nula = base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT"}').decode().rstrip("=")

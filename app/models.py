@@ -236,6 +236,67 @@ class RegistroRGPD(db.Model):
         }
 
 
+class Auditoria(db.Model):
+    """Registro de operaciones: solo se añade (app/auditoria.py)."""
+    __tablename__ = "auditoria"
+    id = db.Column(db.Integer, primary_key=True)
+    fecha = db.Column(db.String(32), nullable=False)
+    peticion = db.Column(db.String(16), index=True)
+    quien = db.Column(db.String(80), nullable=False)
+    sesion_id = db.Column(db.Integer)
+    ip = db.Column(db.String(45))
+    accion = db.Column(db.String(80), nullable=False)
+    sobre = db.Column(db.String(160))
+    cambios = db.Column(db.Text)
+    resultado = db.Column(db.String(20), nullable=False)
+    anterior = db.Column(db.String(64), nullable=False)
+    huella = db.Column(db.String(64), nullable=False)
+
+
+class AuditoriaCabeza(db.Model):
+    """El último apunte: así se nota también si faltan los del final."""
+    __tablename__ = "auditoria_cabeza"
+    id = db.Column(db.Integer, primary_key=True)
+    turno = db.Column(db.Integer, nullable=False)
+    ultimo_id = db.Column(db.Integer, nullable=False)
+    huella = db.Column(db.String(64), nullable=False)
+
+
+class SesionAcceso(db.Model):
+    __tablename__ = "sesiones_acceso"
+    id = db.Column(db.Integer, primary_key=True)
+    token_hash = db.Column(db.String(64), nullable=False, unique=True)
+    usuario = db.Column(db.String(80), nullable=False)
+    credencial = db.Column(db.String(64), nullable=False)
+    creada = db.Column(db.DateTime, nullable=False)
+    ultima = db.Column(db.DateTime, nullable=False)
+    caduca = db.Column(db.DateTime, nullable=False)
+    confianza = db.Column(db.Boolean, nullable=False)
+    ip = db.Column(db.String(45))
+    aparato = db.Column(db.String(200))
+    codigo_en = db.Column(db.DateTime)
+    cerrada = db.Column(db.DateTime)
+    motivo = db.Column(db.String(60))
+
+
+class Acceso(db.Model):
+    """Una sola fila: la contraseña puesta en Ajustes y el secreto del código, cifrado (app/acceso.py)."""
+    __tablename__ = "acceso"
+    id = db.Column(db.Integer, primary_key=True)
+    clave_hash = db.Column(db.String(255))
+    clave_entorno = db.Column(db.String(64))
+    codigo_secreto = db.Column(db.Text)
+    codigo_activo_en = db.Column(db.DateTime)
+    codigo_ultimo = db.Column(db.Integer)
+
+
+class CodigoRecuperacion(db.Model):
+    __tablename__ = "codigos_recuperacion"
+    id = db.Column(db.Integer, primary_key=True)
+    huella = db.Column(db.String(64), nullable=False, unique=True)
+    usado_en = db.Column(db.DateTime)
+
+
 class Venta(db.Model):
     """Una venta de tus otros negocios — webs, apps, sistemas a medida
     (Firztweb) o productos de afiliados — para llevar el control en el
@@ -256,10 +317,14 @@ class Venta(db.Model):
     local_id = db.Column(db.Integer)  # cuotas: de qué cliente de los sistemas es
     fecha = db.Column(db.Date, nullable=False, default=lambda: datetime.utcnow().date())
     fecha_creacion = db.Column(db.DateTime, default=datetime.utcnow)
+    anulada_en = db.Column(db.DateTime)  # una venta se anula, no se borra
+    motivo_anulacion = db.Column(db.String(200))
 
     def to_dict(self):
         return {
             "id": self.id,
+            "anulada": _iso_utc(self.anulada_en) if self.anulada_en else None,
+            "motivo_anulacion": self.motivo_anulacion,
             "negocio": self.negocio,
             "tipo": self.tipo,
             "cliente_nombre": self.cliente_nombre,

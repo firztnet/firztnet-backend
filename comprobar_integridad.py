@@ -45,6 +45,13 @@ OBLIGATORIO = {
         ("register_blueprint(pos_bp", "Punto de venta: sus rutas"),
         ("_programar_backup_automatico(app)", "Copia de seguridad diaria"),
     ],
+    "app/auth.py": [
+        ("acceso.buscar_sesion(", "Acceso: sesiones que se pueden cerrar"),
+        ("PELIGROSAS = {", "Acceso: acciones que piden el código otra vez"),
+    ],
+    "app/auditoria.py": [
+        ("def comprobar(", "Registro de operaciones: detecta cambios hechos por fuera"),
+    ],
     "app/base_datos.py": [
         ("def poner_al_dia(", "Base de datos: cambios con versión, copia previa y vuelta atrás"),
         ("def cerrojo(", "Base de datos: un solo arranque a la vez"),

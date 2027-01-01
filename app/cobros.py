@@ -446,7 +446,7 @@ def _traer_antiguo(l):
         cuotas, cents = 1, 0
     dia = leer_fecha(p.get("fecha")) or hoy_madrid()
     usadas = {v for v, in db.session.query(OperacionCobro.venta_id).filter(OperacionCobro.venta_id.isnot(None))}
-    venta = next((v for v in Venta.query.filter_by(local_id=l.id, fecha=dia).order_by(Venta.id.desc())
+    venta = next((v for v in Venta.query.filter_by(local_id=l.id, fecha=dia, anulada_en=None).order_by(Venta.id.desc())
                   if round((v.importe or 0) * 100) == cents and v.id not in usadas), None)
     motivo = str(p.get("motivo") or "Su sistema no lo confirmó")
     _nueva(l, "antes-" + secrets.token_hex(12), cuotas, cents, str(p.get("metodo") or "")[:40], dia, estado="revision",

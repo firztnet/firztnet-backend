@@ -3,7 +3,7 @@ from flask_sqlalchemy import SQLAlchemy
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
-from app.auth import registrar_proteccion
+from app.auth import PELIGROSAS, registrar_proteccion
 import os
 
 db = SQLAlchemy()
@@ -29,9 +29,9 @@ def _origenes_permitidos():
         "https://firztnet-preview.vercel.app",
         # Tarjeta digital: cuenta visitas y clics y envía el formulario «¿Te llamo yo?»
         "https://tarjeta.firztnet.es",
-        "http://localhost:5173",  # Vite en local
-        "http://localhost:3000",
     ]
+    if not en_railway():
+        origenes += ["http://localhost:5173", "http://localhost:3000"]  # solo para probar en tu ordenador
     extra = os.environ.get("ORIGENES_EXTRA", "")
     origenes += [o.strip().rstrip("/") for o in extra.split(",") if o.strip()]
     return list(dict.fromkeys(origenes))
@@ -127,9 +127,12 @@ def create_app(tareas=True):
     db.init_app(app)
     CORS(app, origins=_origenes_permitidos())  # solo tu panel (y localhost en desarrollo) puede llamar a esta API
     registrar_proteccion(app)  # exige login (token) en toda la API
+    from app.auditoria import registrar
+    registrar(app, db, PELIGROSAS)  # después de la protección: ya se sabe quién es
     limiter.init_app(app)
 
     from app.routes.auth import auth_bp
+    from app.routes.auditoria import auditoria_bp
     from app.routes.clientes import clientes_bp
     from app.routes.reparaciones import reparaciones_bp
     from app.routes.repuestos import repuestos_bp
@@ -166,6 +169,7 @@ def create_app(tareas=True):
     from app.routes import central_ingresos as _central_ingresos  # noqa: F401  (Ingresos: lo cobrado por sección y por cliente)
 
     app.register_blueprint(auth_bp, url_prefix="/api/auth")
+    app.register_blueprint(auditoria_bp, url_prefix="/api/auditoria")
     app.register_blueprint(clientes_bp, url_prefix="/api/clientes")
     app.register_blueprint(reparaciones_bp, url_prefix="/api/reparaciones")
     app.register_blueprint(repuestos_bp, url_prefix="/api/repuestos")
@@ -245,6 +249,7 @@ def create_app(tareas=True):
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        response.headers["Content-Security-Policy-Report-Only"] = "default-src 'none'; frame-ancestors 'none'"  # aquí no hay páginas: solo datos
         return response
 
     if tareas:
@@ -252,6 +257,16 @@ def create_app(tareas=True):
         _programar_vigilancia(app)
 
     return app
+
+
+def _firma_registro():
+    """La huella del registro, fuera de Central: si alguien lo rehiciera entero, ya no coincidiría con la de Telegram."""
+    from app.auditoria import comprobar
+    try:
+        c = comprobar()
+        return f"\nRegistro: {c['total']} apuntes · {c['huella'][:16]}" if c["bien"] else f"\n🚨 El registro de operaciones NO cuadra desde el apunte {c['falla_en']}"
+    except Exception:
+        return "\n⚠️ No se ha podido comprobar el registro de operaciones"
 
 
 def _programar_backup_automatico(app):
@@ -278,6 +293,8 @@ def _programar_backup_automatico(app):
             from app.notificaciones import enviar_documento_telegram, enviar_telegram
             try:
                 from app.secretos import mantenimiento
+                from app.acceso import limpiar
+                limpiar()
                 mantenimiento()  # antes de la copia, para que las contraseñas WiFi ya vayan cifradas en ella
             except Exception as e:
                 db.session.rollback()
@@ -293,7 +310,7 @@ def _programar_backup_automatico(app):
                         "solo admite 50 MB. Descárgalo a mano desde el panel (Ajustes > Copia de seguridad)."
                     )
                     return
-                ok, detalle = enviar_documento_telegram(nombre_archivo, contenido, caption=f"📦 Backup automático diario — {nombre_archivo}")
+                ok, detalle = enviar_documento_telegram(nombre_archivo, contenido, caption=f"📦 Backup automático diario — {nombre_archivo}{_firma_registro()}")
                 if ok:
                     from datetime import datetime as _dt
                     from app.routes.central_extra import guardar_copia_sistema

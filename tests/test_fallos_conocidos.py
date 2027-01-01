@@ -282,14 +282,12 @@ def test_la_wifi_no_sale_en_el_seguimiento_publico(http, a):
 
 # ---------- Acceso, registro y privacidad (entregas 4 y 7) ----------
 
-@pendiente("4.2", "N4: cambiar la contraseña no cierra las sesiones abiertas")
 def test_cambiar_la_contrasena_cierra_las_sesiones(http, a, monkeypatch):
     exigir(http.get("/api/central/clientes", headers=a).status_code == 200)
     monkeypatch.setitem(http.application.config, "ADMIN_PASSWORD", "Otra-Contrasena-Inventada-2027")
     assert http.get("/api/central/clientes", headers=a).status_code == 401
 
 
-@pendiente("4.1", "N5: una venta cobrada desaparece sin dejar rastro")
 def test_una_venta_cobrada_no_desaparece(http, a):
     mandar(http, "parking", TRES)
     v = cobrar(http, a, clientes(http, a)["parking-1"]["id"])["venta_id"]

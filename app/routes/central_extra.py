@@ -269,7 +269,7 @@ def _pagos_por_cliente():
     pagos, ultimos = {}, {}
     for o in OperacionCobro.query.filter(OperacionCobro.estado.in_(cobros.ABIERTOS)).order_by(OperacionCobro.id).all():
         pagos.setdefault(o.local_id, []).append(o)
-    for v in Venta.query.filter(Venta.local_id.isnot(None), Venta.cobrado.is_(True)).order_by(Venta.fecha, Venta.id).all():
+    for v in Venta.query.filter(Venta.local_id.isnot(None), Venta.cobrado.is_(True), Venta.anulada_en.is_(None)).order_by(Venta.fecha, Venta.id).all():
         ultimos[v.local_id] = {"fecha": v.fecha.isoformat(), "importe_cents": round((v.importe or 0) * 100)}
     return pagos, ultimos
 
@@ -886,7 +886,7 @@ def _pago_en_camino(l, vence):
     """Por qué podría estar pagado ya, o None. Ante la duda, no se suspende."""
     if l.pago_sin_aplicar_json or cobros.abiertas(l):
         return "Tiene un pago cobrado sin confirmar: resuélvelo en Cobros"
-    v = (Venta.query.filter(Venta.local_id == l.id, Venta.cobrado.is_(True), Venta.fecha >= vence - timedelta(days=DIAS_PAGO_ANTICIPADO))
+    v = (Venta.query.filter(Venta.local_id == l.id, Venta.cobrado.is_(True), Venta.anulada_en.is_(None), Venta.fecha >= vence - timedelta(days=DIAS_PAGO_ANTICIPADO))
          .order_by(Venta.fecha.desc()).first())
     return f"Tiene un cobro apuntado el {v.fecha.strftime('%d/%m/%Y')}: comprueba si es de esta cuota" if v else None
 
