@@ -45,6 +45,14 @@ OBLIGATORIO = {
         ("register_blueprint(pos_bp", "Punto de venta: sus rutas"),
         ("_programar_backup_automatico(app)", "Copia de seguridad diaria"),
     ],
+    "app/base_datos.py": [
+        ("def poner_al_dia(", "Base de datos: cambios con versión, copia previa y vuelta atrás"),
+        ("def cerrojo(", "Base de datos: un solo arranque a la vez"),
+    ],
+    "run.py": [("poner_al_dia(", "Base de datos: se pone al día al arrancar")],
+    "migraciones/versiones/0001_esquema_inicial.py": [('revision = "0001"', "Base de datos: esquema de partida")],
+    "app/ip.py": [("def ip_cliente(", "IP comprobada para firmas y avisos")],
+    "tests/test_fallos_conocidos.py": [("def pendiente(", "Pruebas de los fallos de la auditoría")],
     "app/auth.py": [
         ("/api/central/entrada/", "Central: los sistemas entran con su clave, sin login"),
         ("/api/seguimiento/", "Página pública de seguimiento de reparaciones"),
