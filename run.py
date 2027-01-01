@@ -1,6 +1,6 @@
 from app import create_app, db
 from app.models import Estado, Cliente, Reparacion, PlantillaMensaje
-from app.migraciones import aplicar_migraciones
+from app.base_datos import cerrojo, poner_al_dia
 import os
 import secrets
 
@@ -28,9 +28,9 @@ PLANTILLAS_INICIALES = [
 # Se ejecuta siempre al importar el módulo (tanto con `python run.py` en
 # local como con gunicorn en producción), para que las tablas y los
 # estados iniciales existan sin depender de cómo se arranque la app.
-with app.app_context():
-    db.create_all()
-    aplicar_migraciones(db)  # añade columnas nuevas a tablas que ya existían
+# Con el cerrojo, dos arranques a la vez no se pisan: el segundo espera y ve que ya está hecho.
+with app.app_context(), cerrojo(app.config["SQLALCHEMY_DATABASE_URI"]):
+    poner_al_dia(app.config["SQLALCHEMY_DATABASE_URI"], db.metadata)  # ver app/base_datos.py
 
     if Estado.query.count() == 0:
         for codigo, nombre, orden in ESTADOS_INICIALES:

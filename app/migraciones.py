@@ -1,9 +1,9 @@
-"""SQLite (y la mayoría de bases de datos) no añaden columnas nuevas
-solo porque el modelo de Python cambie — `db.create_all()` únicamente
-crea tablas que todavía no existen. Como la base de datos ahora es
-permanente (volumen en Railway), cada vez que añadimos un campo nuevo
-a un modelo hace falta esta pequeña migración para que se refleje en
-la tabla real, sin perder los datos que ya había."""
+"""Columnas que se añadieron ANTES de que la base tuviera versiones (hasta el 1/01/2027).
+
+Lista cerrada: no se añade nada más aquí. Para un cambio nuevo en la base:
+    python gestionar_base.py crear "qué cambia"
+Lo usa migraciones/versiones/0001_esquema_inicial.py para poner al día una base antigua. Todo va en la misma
+operación: si algo falla, no queda nada a medias (ver app/base_datos.py)."""
 from datetime import datetime
 
 from sqlalchemy import inspect, text
@@ -144,84 +144,70 @@ COLUMNAS_NUEVAS = {
 }
 
 
-def aplicar_migraciones(db):
-    inspector = inspect(db.engine)
+def columnas_antiguas(con):
+    inspector = inspect(con)
     tablas_existentes = inspector.get_table_names()
 
     creadas = set()
     for tabla, columnas in COLUMNAS_NUEVAS.items():
         if tabla not in tablas_existentes:
-            continue  # la tabla se crea entera con create_all(), no hace falta nada más
+            continue  # la tabla se acaba de crear entera: no hace falta nada más
         columnas_actuales = {c["name"] for c in inspector.get_columns(tabla)}
         for nombre_columna, tipo_sql in columnas:
             if nombre_columna not in columnas_actuales:
-                db.session.execute(text(f"ALTER TABLE {tabla} ADD COLUMN {nombre_columna} {tipo_sql}"))
+                con.execute(text(f"ALTER TABLE {tabla} ADD COLUMN {nombre_columna} {tipo_sql}"))
                 creadas.add((tabla, nombre_columna))
-
-    db.session.commit()
 
     # Solo el día que se crea la columna (nunca en reinicios posteriores, para no pisar lo que
     # edites a mano después): se deduce a qué negocio pertenecía cada cliente que ya existía.
     if ("clientes", "negocios") in creadas:
-        _rellenar_negocios_clientes(db)
+        _rellenar_negocios_clientes(con)
 
     # Solo el día que se crean estas columnas: las facturas ya emitidas se quedan con tus
     # datos de negocio de ese momento (los que se venían usando para dibujarlas), y las que
     # no tenían copiados los datos del cliente los copian ahora (salvo clientes ya borrados por RGPD).
     if ("facturas", "emisor_nif") in creadas:
-        _congelar_facturas_antiguas(db)
+        _congelar_facturas_antiguas(con)
 
     # Al activarse el aviso de visitas, lo anterior cuenta como ya visto (si no, la primera vez
     # la campana te avisaría de todas las visitas de la historia).
     if ("configuracion_negocio", "visitas_vistas_hasta") in creadas:
-        try:
-            db.session.execute(text("UPDATE configuracion_negocio SET visitas_vistas_hasta = :ahora"), {"ahora": datetime.utcnow()})
-            db.session.commit()
-        except Exception:
-            db.session.rollback()
+        con.execute(text("UPDATE configuracion_negocio SET visitas_vistas_hasta = :ahora"), {"ahora": datetime.utcnow()})
 
 
-def _congelar_facturas_antiguas(db):
-    try:
-        db.session.execute(text(
-            "UPDATE facturas SET "
-            "emisor_nombre = (SELECT nombre_negocio FROM configuracion_negocio WHERE id = 1), "
-            "emisor_nif = (SELECT nif FROM configuracion_negocio WHERE id = 1), "
-            "emisor_direccion = (SELECT direccion FROM configuracion_negocio WHERE id = 1), "
-            "emisor_telefono = (SELECT telefono FROM configuracion_negocio WHERE id = 1), "
-            "emisor_email = (SELECT email FROM configuracion_negocio WHERE id = 1) "
-            "WHERE emisor_nif IS NULL"
-        ))
-        db.session.execute(text(
-            "UPDATE facturas SET "
-            "cliente_nombre_congelado = (SELECT c.nombre FROM clientes c WHERE c.id = facturas.cliente_id), "
-            "cliente_nif_congelado = (SELECT c.nif FROM clientes c WHERE c.id = facturas.cliente_id) "
-            "WHERE cliente_nombre_congelado IS NULL "
-            "AND (SELECT c.nombre FROM clientes c WHERE c.id = facturas.cliente_id) NOT LIKE 'Cliente eliminado (RGPD%'"
-        ))
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
+def _congelar_facturas_antiguas(con):
+    con.execute(text(
+        "UPDATE facturas SET "
+        "emisor_nombre = (SELECT nombre_negocio FROM configuracion_negocio WHERE id = 1), "
+        "emisor_nif = (SELECT nif FROM configuracion_negocio WHERE id = 1), "
+        "emisor_direccion = (SELECT direccion FROM configuracion_negocio WHERE id = 1), "
+        "emisor_telefono = (SELECT telefono FROM configuracion_negocio WHERE id = 1), "
+        "emisor_email = (SELECT email FROM configuracion_negocio WHERE id = 1) "
+        "WHERE emisor_nif IS NULL"
+    ))
+    con.execute(text(
+        "UPDATE facturas SET "
+        "cliente_nombre_congelado = (SELECT c.nombre FROM clientes c WHERE c.id = facturas.cliente_id), "
+        "cliente_nif_congelado = (SELECT c.nif FROM clientes c WHERE c.id = facturas.cliente_id) "
+        "WHERE cliente_nombre_congelado IS NULL "
+        "AND (SELECT c.nombre FROM clientes c WHERE c.id = facturas.cliente_id) NOT LIKE 'Cliente eliminado (RGPD%'"
+    ))
 
 
-def _rellenar_negocios_clientes(db):
+def _rellenar_negocios_clientes(con):
     """Cliente con reparaciones -> Firztnet. Cliente que escribió por Firztweb -> Firztweb.
     Los dos casos a la vez -> ambos. Sin ninguna pista -> Firztnet (lo que eran todos hasta ahora)."""
-    try:
-        filas = db.session.execute(text(
-            "SELECT c.id, "
-            "EXISTS(SELECT 1 FROM reparaciones r WHERE r.cliente_id = c.id), "
-            "EXISTS(SELECT 1 FROM solicitudes_servicio s WHERE s.cliente_id = c.id AND s.negocio = 'firztweb') "
-            "FROM clientes c"
-        )).fetchall()
-        for cliente_id, tiene_reparaciones, pidio_web in filas:
-            if pidio_web and tiene_reparaciones:
-                valor = "firztnet,firztweb"
-            elif pidio_web:
-                valor = "firztweb"
-            else:
-                valor = "firztnet"
-            db.session.execute(text("UPDATE clientes SET negocios = :v WHERE id = :i"), {"v": valor, "i": cliente_id})
-        db.session.commit()
-    except Exception:
-        db.session.rollback()  # un fallo aquí nunca debe impedir que el servidor arranque
+    filas = con.execute(text(
+        "SELECT c.id, "
+        "EXISTS(SELECT 1 FROM reparaciones r WHERE r.cliente_id = c.id), "
+        "EXISTS(SELECT 1 FROM solicitudes_servicio s WHERE s.cliente_id = c.id AND s.negocio = 'firztweb') "
+        "FROM clientes c"
+    )).fetchall()
+    for cliente_id, tiene_reparaciones, pidio_web in filas:
+        if pidio_web and tiene_reparaciones:
+            valor = "firztnet,firztweb"
+        elif pidio_web:
+            valor = "firztweb"
+        else:
+            valor = "firztnet"
+        con.execute(text("UPDATE clientes SET negocios = :v WHERE id = :i"), {"v": valor, "i": cliente_id})

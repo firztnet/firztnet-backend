@@ -1,15 +1,19 @@
 from flask import Blueprint, request, jsonify, current_app
 from app.auth import generar_token, verificar_credenciales
 from app import limiter
+from app.ip import ip_para_avisos
 
 auth_bp = Blueprint("auth", __name__)
 
 
-def _ip_real():
-    """IP real de quien hace la petición. ProxyFix (en app/__init__.py) ya la
-    saca de la cabecera que pone Railway; la que escribe el propio visitante
-    no se usa, porque se puede falsear."""
-    return request.remote_addr or ""
+@auth_bp.get("/mi-ip")
+def mi_ip():
+    """Solo con la sesión iniciada: qué cabeceras de IP llegan de verdad. Sirve para comprobar en Railway,
+    mandando unas falsas, que no se cuelan (ver docs/IP.md)."""
+    from app.ip import ip_cliente
+    return jsonify({"ip_comprobada": ip_cliente() or None, "para_los_limites": request.remote_addr,
+                    "x_real_ip": request.headers.get("X-Real-IP"),
+                    "x_forwarded_for": request.environ.get("werkzeug.proxy_fix.orig", {}).get("HTTP_X_FORWARDED_FOR") or request.headers.get("X-Forwarded-For")})
 
 
 @auth_bp.post("/login")
@@ -33,7 +37,7 @@ def login():
     if not verificar_credenciales(username, password, current_app.config):
         from app.notificaciones import enviar_telegram
         try:
-            enviar_telegram(f"⚠️ Intento de acceso fallido a Firztnet.\nUsuario probado: {username or '(vacío)'}\nIP: {_ip_real()}")
+            enviar_telegram(f"⚠️ Intento de acceso fallido a Firztnet.\nUsuario probado: {username or '(vacío)'}\nIP: {ip_para_avisos()}")
         except Exception:
             pass  # un fallo al avisar nunca debe impedir que el login responda con normalidad
         return jsonify({"error": "Usuario o contraseña incorrectos"}), 401

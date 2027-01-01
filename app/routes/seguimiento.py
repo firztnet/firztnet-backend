@@ -1,6 +1,7 @@
 from urllib.parse import quote
 from datetime import datetime
 from flask import Blueprint, jsonify, request
+from app.ip import ip_cliente
 from app import db
 from app.models import Reparacion, ConfiguracionNegocio, Firma, SolicitudServicio
 from app.firmas import guardar_firma_png
@@ -245,7 +246,7 @@ def firmar_presupuesto(token):
             tipo="presupuesto",
             nombre_firmante=data.get("nombre_firmante") or (reparacion.cliente.nombre if reparacion.cliente else None),
             nombre_archivo=nombre_archivo,
-            ip_aceptacion=request.remote_addr or "",  # IP real del cliente (ver ProxyFix en app/__init__.py)
+            ip_aceptacion=ip_cliente(),  # solo si está comprobada (ver app/ip.py)
         )
         db.session.add(firma)
 

@@ -11,6 +11,7 @@ from datetime import datetime
 
 from flask import Blueprint, jsonify, request
 
+from app.ip import ip_cliente
 from app import db, limiter
 from app.models import Cliente, ConfiguracionNegocio, LineaPropuesta, Propuesta
 
@@ -232,7 +233,7 @@ def publico_responder(token):
         p.estado = "aceptado"
         p.firma_nombre = nombre
         p.firma_png = firma
-        p.firma_ip = request.headers.get("X-Forwarded-For", request.remote_addr or "")[:60]
+        p.firma_ip = ip_cliente() or None  # solo si está comprobada (ver app/ip.py)
         p.motivo_rechazo = None
         aviso = f"✅ {p.cliente_nombre} ha ACEPTADO el presupuesto {p.numero} · {p.titulo}"
     else:

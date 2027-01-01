@@ -111,7 +111,8 @@ def comprobar_almacenamiento(app):
             pass
 
 
-def create_app():
+def create_app(tareas=True):
+    """«tareas=False»: sin copia diaria ni vigilancia (para gestionar la base a mano)."""
     app = Flask(__name__)
     app.config.from_object("config.Config")
     _exigir_claves_propias(app)
@@ -220,9 +221,9 @@ def create_app():
         from flask import jsonify, request
         if request.path == "/api/auth/login":
             from app.notificaciones import enviar_telegram
-            from app.routes.auth import _ip_real
+            from app.ip import ip_para_avisos
             try:
-                enviar_telegram(f"🚨 POSIBLE ATAQUE: se ha bloqueado el login por demasiados intentos fallidos seguidos.\nIP: {_ip_real()}")
+                enviar_telegram(f"🚨 POSIBLE ATAQUE: se ha bloqueado el login por demasiados intentos fallidos seguidos.\nIP: {ip_para_avisos()}")
             except Exception:
                 pass
         return jsonify({"error": "Demasiados intentos seguidos. Espera un minuto y vuelve a intentarlo."}), 429
@@ -241,8 +242,9 @@ def create_app():
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return response
 
-    _programar_backup_automatico(app)
-    _programar_vigilancia(app)
+    if tareas:
+        _programar_backup_automatico(app)
+        _programar_vigilancia(app)
 
     return app
 
