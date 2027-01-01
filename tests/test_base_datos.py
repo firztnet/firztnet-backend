@@ -23,13 +23,15 @@ def upgrade():
 def downgrade():
 {bajar}
 '''
+ULTIMA = max(p.name[:4] for p in (bd.CARPETA / "versiones").glob("0*.py"))
+NUEVA_REV = "9001"   # inventada, para que no choque con las de verdad
 AÑADE = '    op.add_column("clientes", sa.Column("apodo", sa.String(20)))\n'
 QUITA = '    exigir_sin_datos(op.get_bind(), "clientes", "apodo")\n    op.drop_column("clientes", "apodo")\n'
 
 
 @pytest.fixture
 def base(tmp_path, monkeypatch, telegram):
-    """Base de verdad, con la versión 0001 y un cliente, y una carpeta de migraciones que se puede ampliar."""
+    """Base de verdad, al día y un cliente, y una carpeta de migraciones que se puede ampliar."""
     import app.notificaciones as n
     monkeypatch.setattr(n, "enviar_telegram", lambda t, *a, **k: (telegram.append(t), (True, ""))[1])
     telegram.clear()
@@ -71,27 +73,27 @@ def base(tmp_path, monkeypatch, telegram):
     return b
 
 
-def test_la_base_nueva_tiene_exactamente_lo_que_usa_el_codigo(base):
+def test_la_base_nueva_tiene_todo_lo_que_usa_el_codigo(base):
     """Si cambias models.py sin crear su migración, esta prueba lo dice."""
     from alembic.autogenerate import compare_metadata
     from alembic.migration import MigrationContext
     motor = create_engine(base.url)
     with motor.connect() as con:
-        sobra_registro = {"esquema_historial"}
-        dif = [d for d in compare_metadata(MigrationContext.configure(con), db.metadata)
-               if not (d[0] == "remove_table" and d[1].name in sobra_registro)]
+        # Lo que sobra no molesta: cada cambio de la base se publica antes que el código que lo usa
+        dif = [d for d in compare_metadata(MigrationContext.configure(con), db.metadata) if not str(d[0]).startswith("remove_")]
     motor.dispose()
     assert dif == [], "Falta la migración: python gestionar_base.py crear \"qué cambia\""
 
 
 def test_aplicar_dos_veces_no_hace_nada_la_segunda(base):
     antes = base.estado()
-    assert base.subir() and base.estado() == antes and len(antes["historial"]) == 1
+    assert base.subir() and base.estado() == antes and len(antes["historial"]) == int(ULTIMA)
 
 
 def test_una_base_antigua_se_completa_sin_perder_datos(base):
     """Como la publicada antes de haber versiones: con datos y sin las columnas que se fueron añadiendo."""
     from app.migraciones import COLUMNAS_NUEVAS
+    base.bajar("0001")   # lo que llegó con las versiones no estaba en una base antigua
     base.sql("INSERT INTO configuracion_negocio (id, nombre_negocio, nif) VALUES (1, 'Firztnet de Pruebas', 'X1')")
     base.sql("INSERT INTO reparaciones (id, numero_orden, cliente_id, equipo) VALUES (1, 'T-1', 1, 'PC')")
     base.sql("INSERT INTO facturas (id, numero, reparacion_id, cliente_id, base_imponible, iva_pct, iva_importe, total) VALUES (1, '2026-F0001', 1, 1, 10, 21, 2.1, 12.1)")
@@ -122,10 +124,10 @@ def test_una_base_antigua_se_completa_sin_perder_datos(base):
 
 
 def test_cambio_nuevo_con_copia_previa_y_registro(base):
-    base.nueva("0002", "0001")
+    base.nueva(NUEVA_REV, ULTIMA)
     assert base.subir() and "apodo" in base.columnas()
     fecha, rev, accion, resultado, copia, _ = base.estado()["historial"][-1]
-    assert (rev, accion, resultado) == ("0002", "subir", "aplicada")
+    assert (rev, accion, resultado) == (NUEVA_REV, "subir", "aplicada")
     con = sqlite3.connect(base.ruta.parent / "copias-antes-de-migrar" / copia)
     assert con.execute("SELECT nombre FROM clientes").fetchall() == [("Cliente Inventado",)]
     assert "apodo" not in [c[1] for c in con.execute("PRAGMA table_info(clientes)")]
@@ -133,41 +135,41 @@ def test_cambio_nuevo_con_copia_previa_y_registro(base):
 
 
 def test_si_falla_a_mitad_se_deshace_entera_y_central_sigue(base, telegram):
-    base.nueva("0002", "0001", AÑADE + '    op.execute("UPDATE clientes SET nombre = \'ESTROPEADO\'")\n    op.create_table("a_medias", sa.Column("id", sa.Integer()))\n    raise ValueError("fallo a propósito")\n')
+    base.nueva(NUEVA_REV, ULTIMA, AÑADE + '    op.execute("UPDATE clientes SET nombre = \'ESTROPEADO\'")\n    op.create_table("a_medias", sa.Column("id", sa.Integer()))\n    raise ValueError("fallo a propósito")\n')
     antes = base.sql("SELECT name FROM sqlite_master ORDER BY name")
     assert base.subir() is False
     assert base.sql("SELECT nombre FROM clientes") == [("Cliente Inventado",)]
     assert "apodo" not in base.columnas() and base.sql("SELECT name FROM sqlite_master ORDER BY name") == antes
     e = base.estado()
-    assert e["version"] == "0001" and e["pendientes"] == ["0002"] and e["historial"][-1][3] == "fallida"
+    assert e["version"] == ULTIMA and e["pendientes"] == [NUEVA_REV] and e["historial"][-1][3] == "fallida"
     assert len(telegram) == 1 and "fallo a propósito" in telegram[0]
 
 
 def test_si_lo_que_falta_es_imprescindible_no_arranca(base):
-    base.nueva("0002", "0001", '    raise ValueError("fallo a propósito")\n')
+    base.nueva(NUEVA_REV, ULTIMA, '    raise ValueError("fallo a propósito")\n')
     modelos = MetaData()
     Table("clientes", modelos, Column("id", Integer, primary_key=True), Column("apodo", String(20)))
     with pytest.raises(bd.ErrorBase, match="clientes.apodo"):
         base.subir(modelos)
-    assert base.estado()["version"] == "0001"
+    assert base.estado()["version"] == ULTIMA
 
 
 def test_sin_sitio_para_la_copia_no_se_toca_la_base(base, monkeypatch):
-    base.nueva("0002", "0001")
+    base.nueva(NUEVA_REV, ULTIMA)
     monkeypatch.setattr(bd.shutil, "disk_usage", lambda _: type("D", (), {"free": 10})())
     assert base.subir() is False and "apodo" not in base.columnas()
 
 
 def test_se_puede_bajar_si_no_hay_datos_y_se_niega_si_los_hay(base):
-    base.nueva("0002", "0001")
+    base.nueva(NUEVA_REV, ULTIMA)
     base.subir()
-    base.bajar("0001")
-    assert "apodo" not in base.columnas() and base.estado()["version"] == "0001"
+    base.bajar(ULTIMA)
+    assert "apodo" not in base.columnas() and base.estado()["version"] == ULTIMA
     base.subir()
     base.sql("UPDATE clientes SET apodo = 'dato'")
     with pytest.raises(RuntimeError, match="ya tiene datos"):
-        base.bajar("0001")
-    assert base.sql("SELECT apodo FROM clientes") == [("dato",)] and base.estado()["version"] == "0002"
+        base.bajar(ULTIMA)
+    assert base.sql("SELECT apodo FROM clientes") == [("dato",)] and base.estado()["version"] == NUEVA_REV
 
 
 def test_el_esquema_de_partida_no_se_puede_borrar(base):
@@ -177,20 +179,20 @@ def test_el_esquema_de_partida_no_se_puede_borrar(base):
 
 
 def test_el_codigo_anterior_arranca_con_una_base_mas_nueva(base, telegram):
-    base.nueva("0002", "0001")
+    base.nueva(NUEVA_REV, ULTIMA)
     base.subir()
     base.sql("UPDATE clientes SET apodo = 'dato'")
-    (base.versiones / "0002_prueba.py").unlink()   # volver a la versión de antes
+    (base.versiones / f"{NUEVA_REV}_prueba.py").unlink()   # volver a la versión de antes
     assert base.subir() and base.estado()["pendientes"] is None
     assert base.sql("SELECT apodo FROM clientes") == [("dato",)] and "más nueva" in telegram[-1]
 
 
 def test_avisa_si_se_edita_una_migracion_ya_aplicada(base, telegram):
-    base.nueva("0002", "0001")
+    base.nueva(NUEVA_REV, ULTIMA)
     base.subir()
-    base.nueva("0002", "0001", AÑADE + "    pass\n")
+    base.nueva(NUEVA_REV, ULTIMA, AÑADE + "    pass\n")
     base.subir()
-    assert "0002" in telegram[-1] and "ya estaba aplicada" in telegram[-1]
+    assert NUEVA_REV in telegram[-1] and "ya estaba aplicada" in telegram[-1]
 
 
 def test_solo_se_guardan_las_ultimas_copias(base):
@@ -212,7 +214,7 @@ def test_ocho_arranques_a_la_vez_dejan_una_sola_migracion(tmp_path):
         salida, error = p.communicate(timeout=90)
         assert "ARRANCADO" in salida, error[-600:]
     con = sqlite3.connect(tmp_path / "x" / "central.db")
-    assert con.execute("SELECT revision, resultado FROM esquema_historial").fetchall() == [("0001", "aplicada")]
+    assert con.execute("SELECT revision, resultado FROM esquema_historial").fetchall() == [(f"{n:04d}", "aplicada") for n in range(1, int(ULTIMA) + 1)]
     assert con.execute("SELECT COUNT(*), COUNT(DISTINCT codigo) FROM estados").fetchone() == (9, 9)
     assert con.execute("SELECT COUNT(*) FROM plantillas_mensaje").fetchone() == (4,)
     con.close()
@@ -235,4 +237,4 @@ def test_la_orden_a_mano_funciona_y_pide_la_base(tmp_path):
     env["DATABASE_URL"] = f"sqlite:///{(tmp_path / 'b.db').as_posix()}"
     for orden in ("subir", "estado"):
         r = subprocess.run([sys.executable, "-W", "ignore", "gestionar_base.py", orden], cwd=RAIZ, env=env, capture_output=True, timeout=60)
-        assert r.returncode == 0 and "0001" in r.stdout.decode("utf-8"), r.stderr.decode("utf-8", "replace")[-500:]
+        assert r.returncode == 0 and ULTIMA in r.stdout.decode("utf-8"), r.stderr.decode("utf-8", "replace")[-500:]
