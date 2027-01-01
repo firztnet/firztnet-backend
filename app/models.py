@@ -939,6 +939,52 @@ class ContactoSistema(db.Model):
     sistema = db.Column(db.String(20), primary_key=True)
     ultima_vez = db.Column(db.DateTime, nullable=False)
     callado_desde = db.Column(db.DateTime)  # se rellena cuando salta la alarma (para avisar una sola vez)
+    # Pagos: lo que ese sistema dice que sabe hacer y los últimos pagos de Central que tiene apuntados
+    capacidades_json = db.Column(db.Text)
+    capacidades_desde = db.Column(db.DateTime)
+    pagos_json = db.Column(db.Text)
+    pagos_en = db.Column(db.DateTime)
+    pagos_avisado = db.Column(db.String(64))  # huella de las últimas diferencias avisadas
+
+
+class OperacionCobro(db.Model):
+    """Un pago de un cliente camino de su sistema. Se crea a la vez que la venta y nunca se borra.
+    Estados y reglas: app/cobros.py"""
+    __tablename__ = "operaciones_cobro"
+    id = db.Column(db.Integer, primary_key=True)
+    referencia = db.Column(db.String(20), nullable=False, unique=True)  # FZ-…: el número que viaja al sistema
+    clave = db.Column(db.String(80), nullable=False, unique=True)  # la pone la pantalla: la misma clave es el mismo cobro
+    local_id = db.Column(db.Integer, nullable=False, index=True)  # sin enlace: la operación queda aunque se elimine el cliente
+    sistema = db.Column(db.String(20), nullable=False)
+    slug = db.Column(db.String(120), nullable=False)
+    nombre = db.Column(db.String(150), nullable=False)
+    venta_id = db.Column(db.Integer)
+    cuotas = db.Column(db.Integer, nullable=False)
+    importe_cents = db.Column(db.Integer, nullable=False)
+    metodo = db.Column(db.String(40), nullable=False, default="")
+    fecha = db.Column(db.Date, nullable=False)
+    estado = db.Column(db.String(12), nullable=False, index=True)
+    motivo = db.Column(db.String(250))
+    renueva_antes = db.Column(db.String(10))
+    renueva = db.Column(db.String(10))
+    resolucion = db.Column(db.String(20))  # cómo se cerró: sistema, consulta, a_mano, eliminado
+    origen_json = db.Column(db.Text)  # solo los que ya estaban sin aplicar antes de la entrega 2: el dato original
+    creada = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    actualizada = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    cerrada = db.Column(db.DateTime)
+    intentos = db.relationship("IntentoCobro", order_by="IntentoCobro.id", lazy="select")
+
+
+class IntentoCobro(db.Model):
+    """Cada envío, consulta o decisión tuya sobre una operación."""
+    __tablename__ = "intentos_cobro"
+    id = db.Column(db.Integer, primary_key=True)
+    operacion_id = db.Column(db.Integer, db.ForeignKey("operaciones_cobro.id"), nullable=False, index=True)
+    tipo = db.Column(db.String(12), nullable=False)  # envio, consulta, decision
+    inicio = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    fin = db.Column(db.DateTime)
+    resultado = db.Column(db.String(12))
+    detalle = db.Column(db.String(250))
 
 
 class IncidenciaSistema(db.Model):
