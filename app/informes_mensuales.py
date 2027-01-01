@@ -12,6 +12,7 @@ import urllib.request
 from datetime import date, datetime
 
 from app import db
+from app.horario import hoy_madrid
 from app.models import ConfiguracionNegocio, InformeMensual, LocalCliente
 
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
@@ -30,7 +31,7 @@ def nombre_mes(mes):
 
 
 def mes_anterior(hoy=None):
-    hoy = hoy or date.today()
+    hoy = hoy or hoy_madrid()
     return f"{hoy.year - 1}-12" if hoy.month == 1 else f"{hoy.year}-{hoy.month - 1:02d}"
 
 

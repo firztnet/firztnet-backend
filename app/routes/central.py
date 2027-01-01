@@ -16,6 +16,7 @@ from datetime import datetime
 from flask import Blueprint, jsonify, request
 
 from app import db, limiter
+from app.horario import hoy_madrid
 from app.models import PeticionAyuda
 
 central_bp = Blueprint("central", __name__)
@@ -421,7 +422,7 @@ def _ficha(l, peticiones=None, completa=False):
     visitas = _json(getattr(l, "visitas_json", None), [])
     if visitas:
         from datetime import date
-        este = date.today().strftime("%Y-%m")
+        este = hoy_madrid().strftime("%Y-%m")
         ficha["visitas_mes"] = sum(int(v.get("visits") or 0) for v in visitas if v.get("date", "").startswith(este))
         ficha["visitas_mes_anterior"] = sum(int(v.get("visits") or 0) for v in visitas if v.get("date", "").startswith(_mes_anterior(este)))
     if completa:
@@ -458,77 +459,23 @@ def _avisar_fin_de_prueba(l, sistema):
 @central_bp.post("/entrada/locales")
 @limiter.limit("20 per minute")
 def recibir_locales():
-    """La plataforma manda la lista completa de sus clientes. Los que ya no vienen pasan a «baja»."""
-    import json
+    """La plataforma manda la lista completa de sus clientes. Cómo se valora y se aplica: app/listas.py."""
+    from app.listas import recibir
     from app.models import LocalCliente
     sistema = _sistema_de_la_peticion()
     if not sistema:
         return jsonify({"error": "Clave del sistema no válida"}), 401
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
     locales = data.get("locales")
     if not isinstance(locales, list) or len(locales) > 2000:
         return jsonify({"error": "Lista de clientes no válida"}), 400
-    ahora = datetime.utcnow()
-    vistos = set()
-
-    def corto(d, k, n):
-        valor = d.get(k)
-        return (str(valor)[:n] or None) if valor is not None else None
-
-    for d in locales:
-        if not isinstance(d, dict) or not d.get("slug") or not d.get("nombre"):
-            continue
-        slug = str(d["slug"])[:60]
-        vistos.add(slug)
-        l = LocalCliente.query.filter_by(sistema=sistema, slug=slug).first()
-        nuevo = l is None
-        estado_antes = None if nuevo else l.estado
-        if not l:
-            l = LocalCliente(sistema=sistema, slug=slug, nombre=str(d["nombre"])[:120])
-            db.session.add(l)
-        l.nombre = str(d["nombre"])[:120]
-        l.tipo = corto(d, "tipo", 20)
-        l.estado = corto(d, "estado", 20)
-        l.dias = d.get("dias") if isinstance(d.get("dias"), int) else None
-        l.prueba_hasta = corto(d, "prueba_hasta", 10)
-        l.renueva = corto(d, "renueva", 10)
-        l.renovacion_vencida = bool(d.get("renovacion_vencida"))
-        l.motivo_suspension = corto(d, "motivo_suspension", 300)
-        l.contacto_nombre = corto(d, "contacto_nombre", 120)
-        l.contacto_email = corto(d, "contacto_email", 160)
-        l.contacto_telefono = corto(d, "contacto_telefono", 40)
-        l.direccion_web = corto(d, "direccion_web", 200)
-        l.alta = corto(d, "alta", 40)
-        l.ultimo_uso = corto(d, "ultimo_uso", 40)
-        l.uso_json = json.dumps(d.get("uso"))[:4000] if isinstance(d.get("uso"), dict) else None
-        l.negocios_json = json.dumps(d.get("negocios")[:20])[:4000] if isinstance(d.get("negocios"), list) else None
-        l.aparatos_json = json.dumps(d.get("aparatos")[:100])[:20000] if isinstance(d.get("aparatos"), list) else None
-        if isinstance(d.get("visitas"), list):
-            l.visitas_json = json.dumps(d["visitas"][:3000])[:200000]
-        if isinstance(d.get("reservas_web"), list):
-            l.reservas_json = json.dumps(d["reservas_web"][:50])[:5000]
-        _anotar_cobro(l, d.get("cobro"))
-        if "ultima_copia" in d:
-            l.ultima_copia = corto(d, "ultima_copia", 40)
-        l.sincronizado = ahora
-        _avisar_fin_de_prueba(l, sistema)
-        db.session.flush()
-        _anotar_evento(l, nuevo, estado_antes)
-    for l in LocalCliente.query.filter_by(sistema=sistema).all():
-        if l.slug not in vistos and l.estado != "baja":
-            _anotar_evento(l, False, l.estado, "baja")
-            l.estado = "baja"
-            l.dias = None
-    db.session.flush()
-    _foto_del_dia()
+    vistos = recibir(sistema, locales)
     from app.salud import anotar_contacto
     anotar_contacto(sistema)
     if "copia_sistema" in data:  # copias de seguridad vigiladas
         from app.routes.central_extra import guardar_copia_sistema
         guardar_copia_sistema(sistema, data["copia_sistema"])
-    # Vigilancia automática de la web de cada cliente (se añade o se quita sola)
-    from app.salud import sincronizar_webs_clientes
-    sincronizar_webs_clientes(sistema, LocalCliente.query.filter_by(sistema=sistema).all())
     db.session.commit()
     # En la respuesta va qué módulos extra tiene activados cada cliente (su sistema muestra u oculta esas partes)
     modulos = {l.slug: modulos_activos(l) for l in LocalCliente.query.filter_by(sistema=sistema).all() if l.slug in vistos}
@@ -537,6 +484,31 @@ def recibir_locales():
         cobro = {l.slug: cobro_para_su_sistema(l) for l in LocalCliente.query.filter_by(sistema=sistema).all() if l.slug in vistos}
         respuesta["cobro"] = {k: v for k, v in cobro.items() if v}
     return jsonify(respuesta)
+
+
+@central_bp.get("/cuarentena")
+def ver_cuarentena():
+    from app.listas import cuarentenas
+    return jsonify(cuarentenas())
+
+
+@central_bp.post("/cuarentena/<int:cuarentena_id>")
+@limiter.limit("20 per minute")
+def decidir_cuarentena(cuarentena_id):
+    """«aceptar» aplica la lista que has visto, con sus bajas; «rechazar» la deja parada hasta que llegue una buena."""
+    from app.listas import ABIERTAS, cuarentenas, decidir
+    from app.models import CuarentenaLista
+    data = request.get_json(silent=True) or {}
+    if data.get("decision") not in ("aceptar", "rechazar"):
+        return jsonify({"error": "La decisión tiene que ser «aceptar» o «rechazar»"}), 400
+    c = CuarentenaLista.query.get_or_404(cuarentena_id)
+    if c.estado not in ABIERTAS:
+        return jsonify({"error": "Esta lista ya está resuelta"}), 409
+    if data.get("huella") != c.huella:
+        return jsonify({"error": "La lista ha cambiado mientras la mirabas: revísala otra vez"}), 409
+    decidir(c, data["decision"] == "aceptar")
+    db.session.commit()
+    return jsonify(cuarentenas())
 
 
 @central_bp.get("/clientes")
@@ -719,7 +691,7 @@ def _informe(l, mes):
     reservas = _json(getattr(l, "reservas_json", None), [])
     meses = sorted({v["date"][:7] for v in visitas if isinstance(v, dict) and v.get("date")}, reverse=True)
     if not mes:
-        mes = meses[0] if meses else date.today().strftime("%Y-%m")
+        mes = meses[0] if meses else hoy_madrid().strftime("%Y-%m")
     anterior = _mes_anterior(mes)
     del_mes = [v for v in visitas if v.get("date", "").startswith(mes)]
     total = sum(int(v.get("visits") or 0) for v in del_mes)
@@ -817,7 +789,7 @@ def _foto_del_dia():
     from app.models import LocalCliente, ResumenDiario
     locales = LocalCliente.query.all()
     pagando = [l for l in locales if l.estado == "activo"]
-    foto = ResumenDiario.query.filter_by(fecha=date.today()).first() or ResumenDiario(fecha=date.today())
+    foto = ResumenDiario.query.filter_by(fecha=hoy_madrid()).first() or ResumenDiario(fecha=hoy_madrid())
     foto.ingresos_mes_cents = sum(ingreso_mensual(l) for l in pagando)
     foto.clientes_pagando = len(pagando)
     foto.clientes_prueba = sum(1 for l in locales if l.estado == "prueba")
@@ -828,7 +800,7 @@ def _foto_del_dia():
 def cuadro_de_mando():
     from datetime import date, timedelta
     from app.models import EventoCliente, LocalCliente, ResumenDiario, SistemaVigilado
-    hoy = date.today()
+    hoy = hoy_madrid()
     inicio_mes = datetime(hoy.year, hoy.month, 1)
     locales = LocalCliente.query.all()
     vivos = [l for l in locales if l.estado != "baja"]

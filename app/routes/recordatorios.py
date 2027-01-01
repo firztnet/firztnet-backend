@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta
 from flask import Blueprint, request, jsonify
 from app import db
+from app.horario import hoy_madrid
 from app.models import Recordatorio, Cliente, Reparacion
 from app.notificaciones import generar_enlace_whatsapp_texto
 
@@ -60,7 +61,7 @@ def crear_recordatorio():
     Cliente.query.get_or_404(data["cliente_id"])
 
     if data.get("meses"):
-        fecha_programada = date.today() + timedelta(days=30 * int(data["meses"]))
+        fecha_programada = hoy_madrid() + timedelta(days=30 * int(data["meses"]))
     elif data.get("fecha_programada"):
         fecha_programada = date.fromisoformat(data["fecha_programada"])
     else:

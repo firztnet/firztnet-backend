@@ -4,7 +4,7 @@ El servidor guarda todas las fechas en hora universal (UTC), que en verano va
 2 horas por detrás de Madrid y en invierno 1. Para saber qué es "hoy" o
 "este mes" hay que mirarlo en hora de Madrid; si no, lo que pasa entre
 medianoche y la 1-2 de la madrugada se apunta al día anterior."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 MADRID = ZoneInfo("Europe/Madrid")
@@ -17,6 +17,14 @@ def ahora_madrid():
 def hoy_madrid():
     """La fecha de hoy en Madrid."""
     return ahora_madrid().date()
+
+
+def leer_fecha(texto):
+    """La fecha de un texto «AAAA-MM-DD…», o None si falta o no se entiende. Nunca falla ni adivina."""
+    try:
+        return date.fromisoformat(str(texto)[:10]) if texto else None
+    except ValueError:
+        return None
 
 
 def a_utc(fecha_madrid):

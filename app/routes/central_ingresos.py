@@ -11,6 +11,7 @@ from datetime import date, datetime
 
 from flask import jsonify, request
 
+from app.horario import hoy_madrid
 from app.models import Cliente, LocalCliente, MovimientoFinanciero, Reparacion, Venta
 from app.routes.central import NOMBRE_SISTEMA, central_bp, ingreso_mensual
 
@@ -78,7 +79,7 @@ def _sistema_de_venta(v, por_nombre):
 
 @central_bp.get("/ingresos")
 def ingresos():
-    hoy = date.today()
+    hoy = hoy_madrid()
     desde = _leer_fecha(request.args.get("desde"))
     hasta = _leer_fecha(request.args.get("hasta"))
 

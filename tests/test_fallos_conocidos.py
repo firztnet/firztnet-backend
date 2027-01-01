@@ -121,7 +121,7 @@ def test_dos_cobros_sin_aplicar_se_recuerdan_los_dos(http, a, sistemas):
     assert "30" in guardado
 
 
-@pendiente("2.8", "N6: paga, no se reactiva y nadie avisa")
+# Arreglado en la entrega 1 · N6: paga, no se reactiva y nadie avisa
 def test_si_paga_y_no_se_puede_reactivar_te_enteras(http, a, sistemas, telegram, monkeypatch):
     mandar(http, "parking", [ficha("parking", 1)])
     i = clientes(http, a)["parking-1"]["id"]
@@ -151,21 +151,21 @@ def test_la_cuota_anual_se_pide_entera(http, a):
 TRES = [ficha("parking", n) for n in (1, 2, 3)]
 
 
-@pendiente("1.1", "C3: una lista vacía da de baja a todos")
+# Arreglado en la entrega 1 · C3: una lista vacía da de baja a todos
 def test_una_lista_vacia_no_da_de_baja_a_nadie(http, a):
     mandar(http, "parking", TRES)
     enviar(http, "parking", [])
     assert [c["estado"] for c in clientes(http, a).values()] == ["activo"] * 3
 
 
-@pendiente("1.1", "N2: un cliente que llega sin nombre pasa a baja")
+# Arreglado en la entrega 1 · N2: un cliente que llega sin nombre pasa a baja
 def test_un_cliente_sin_nombre_no_pasa_a_baja(http, a):
     mandar(http, "parking", TRES)
     enviar(http, "parking", [{**TRES[0], "nombre": ""}, *TRES[1:]])
     assert clientes(http, a)["parking-1"]["estado"] == "activo"
 
 
-@pendiente("1.1", "N2: un dato que no llega borra el que había")
+# Arreglado en la entrega 1 · N2: un dato que no llega borra el que había
 def test_un_dato_que_no_llega_no_borra_el_anterior(http, a):
     mandar(http, "parking", TRES)
     exigir(clientes(http, a)["parking-1"]["ingreso_mes_cents"] == 3000)
@@ -173,7 +173,7 @@ def test_un_dato_que_no_llega_no_borra_el_anterior(http, a):
     assert clientes(http, a)["parking-1"]["ingreso_mes_cents"] == 3000
 
 
-@pendiente("1.1", "I7: las visitas largas se cortan a mitad y no se pueden leer")
+# Arreglado en la entrega 1 · I7: las visitas largas se cortan a mitad y no se pueden leer
 def test_muchas_visitas_se_guardan_legibles(http, a):
     visitas = [{"date": f"2026-{1 + n // 28 % 12:02d}-{1 + n % 28:02d}", "device": "ordenador", "source": "instagram", "visits": 3} for n in range(3000)]
     exigir(len(json.dumps(visitas)) > 200000, "hacen falta más visitas para llegar al límite")
@@ -188,7 +188,7 @@ def test_muchas_visitas_se_guardan_legibles(http, a):
     assert legible
 
 
-@pendiente("1.3", "N1: una fecha mala corta a todos los clientes de golpe")
+# Arreglado en la entrega 1 · N1: una fecha mala corta a todos los clientes de golpe
 def test_no_hay_cortes_masivos(http, a, sistemas):
     vieja = (date.today() - timedelta(days=200)).isoformat()
     mandar(http, "peluquerias", [ficha("peluquerias", n, renueva=vieja, renovacion_vencida=True) for n in range(25)])
@@ -199,7 +199,7 @@ def test_no_hay_cortes_masivos(http, a, sistemas):
     assert sum(1 for _, orden, d in sistemas.ordenes if orden == "estado" and d.get("accion") == "suspender") <= 3
 
 
-@pendiente("1.4", "I8: una fecha mal escrita tumba «Cobros»")
+# Arreglado en la entrega 1 · I8: una fecha mal escrita tumba «Cobros»
 def test_una_fecha_mala_no_tumba_cobros(http, a):
     mandar(http, "parking", [*TRES[:2], ficha("parking", 3, renueva="31/01/2027")])
     http.application.config["PROPAGATE_EXCEPTIONS"] = False

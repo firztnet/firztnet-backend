@@ -16,6 +16,7 @@ import urllib.request
 from datetime import date, timedelta
 
 from app import db
+from app.horario import hoy_madrid
 from app.models import CampusResumen
 
 # Las mismas que lleva la web del Campus a la vista de todos (clave publicable, no secreta)
@@ -68,7 +69,7 @@ def pedir():
 def guardar_hoy():
     """Pide los totales y guarda (o actualiza) la foto de hoy."""
     datos = pedir()
-    hoy = date.today()
+    hoy = hoy_madrid()
     fila = CampusResumen.query.filter_by(fecha=hoy).first() or CampusResumen(fecha=hoy, datos_json="{}")
     fila.datos_json = json.dumps(datos, ensure_ascii=False)
     db.session.add(fila)
@@ -88,7 +89,7 @@ def tarea_diaria():
 
 def resumen(dias=90):
     """Para el panel: la última foto, la de hace 7 y 30 días para comparar, y la evolución."""
-    filas = (CampusResumen.query.filter(CampusResumen.fecha >= date.today() - timedelta(days=dias))
+    filas = (CampusResumen.query.filter(CampusResumen.fecha >= hoy_madrid() - timedelta(days=dias))
              .order_by(CampusResumen.fecha).all())
     historia = [{"fecha": f.fecha.isoformat(), **json.loads(f.datos_json)} for f in filas]
     ultima = historia[-1] if historia else None

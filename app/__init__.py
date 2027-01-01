@@ -349,6 +349,17 @@ def _programar_vigilancia(app):
             tarea_diaria()
     vigilancia.add_job(_campus, "cron", hour=7, minute=0, timezone="Europe/Madrid", max_instances=1, coalesce=True)
 
+    # Cada 10 minutos: quien ha pagado y sigue suspendido porque su sistema falló, se reactiva
+    def _reactivar():
+        with app.app_context():
+            from app.routes.central_extra import reintentar_reactivaciones
+            try:
+                reintentar_reactivaciones()
+            except Exception as e:
+                db.session.rollback()
+                print("Reactivaciones:", e)
+    vigilancia.add_job(_reactivar, "interval", minutes=10, max_instances=1, coalesce=True)
+
     # Cada mañana a las 9:00 (Madrid): cuotas que se renuevan pronto y copias de seguridad atrasadas
     vigilancia.add_job(_avisos_de_la_manana, "cron", hour=9, minute=0, timezone="Europe/Madrid", max_instances=1)
     vigilancia.start()

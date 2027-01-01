@@ -497,7 +497,7 @@ class ConfiguracionNegocio(db.Model):
     # y en la pantalla Visitas web. Se guarda aquí (y no en el navegador) para que valga igual en el móvil y el ordenador.
     visitas_vistas_hasta = db.Column(db.DateTime, default=datetime.utcnow)
     precios_modulos_json = db.Column(db.Text)  # Central: precio general al mes de cada módulo extra {clave: céntimos}
-    impago_json = db.Column(db.Text)  # Central: suspensión automática por impago {activo, dias, aviso_dias}
+    impago_json = db.Column(db.Text)  # Central: suspensión por impago (ver config_impago en central_extra)
 
     def to_dict(self):
         return {
@@ -1008,7 +1008,34 @@ class LocalCliente(db.Model):
     suspendido_por_impago = db.Column(db.Boolean, default=False)  # lo suspendió Central sola: al pagar se reactiva sola
     pago_sin_aplicar_json = db.Column(db.Text)  # cobro apuntado en «Ventas» que su sistema no recibió: {cuotas, importe, metodo, fecha, motivo}
 
+    # Entrega 1 (enero de 2027)
+    ausencias = db.Column(db.Integer)  # listas seguidas en las que no ha venido (a la tercera pasa a «baja»)
+    ausente_visto = db.Column(db.DateTime)  # cuándo se contó la última
+    deuda_renueva = db.Column(db.String(10))  # la cuota vencida que trae su lista…
+    deuda_desde = db.Column(db.Date)  # …y el primer día que llegó así
+    aviso_impago_en = db.Column(db.DateTime)  # cuándo se le avisó DE VERDAD de la suspensión (con «aviso_impago» = su renovación)
+    aviso_impago_por = db.Column(db.String(20))  # correo, a mano
+    propuesto_impago = db.Column(db.String(10))  # renovación de la que ya te propuso suspenderlo por Telegram
+    suspendido_impago_en = db.Column(db.DateTime)  # última orden de suspensión por impago (para el máximo diario)
+
     __table_args__ = (db.UniqueConstraint("sistema", "slug", name="uq_local_sistema_slug"),)
+
+
+class CuarentenaLista(db.Model):
+    """Una lista de clientes sospechosa (vacía, con muchas bajas, con fichas sin nombre). No se aplica hasta que
+    decides o llega una buena. La lista se guarda solo mientras está pendiente."""
+    __tablename__ = "cuarentenas_listas"
+    id = db.Column(db.Integer, primary_key=True)
+    sistema = db.Column(db.String(20), nullable=False, index=True)
+    estado = db.Column(db.String(12), nullable=False, default="abierta")  # abierta, rechazada, aceptada, resuelta
+    huella = db.Column(db.String(64), nullable=False)  # de los cambios: aceptas justo lo que has visto
+    cambios_json = db.Column(db.Text, nullable=False)
+    lista_json = db.Column(db.Text)
+    veces = db.Column(db.Integer, nullable=False, default=1)
+    creada = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    actualizada = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    cerrada = db.Column(db.DateTime)
+    avisada = db.Column(db.DateTime)
 
 
 class EventoCliente(db.Model):

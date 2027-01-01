@@ -357,6 +357,7 @@ def cerrar_incidencias_abiertas(sistema):
 
 def resumen():
     """Lo que ve la pantalla «Estado de los sistemas»."""
+    from app.listas import cuarentenas
     asegurar_por_defecto()
     ahora = datetime.utcnow()
     hace30 = ahora - timedelta(days=30)
@@ -390,4 +391,4 @@ def resumen():
         })
     incidencias = IncidenciaSistema.query.order_by(IncidenciaSistema.inicio.desc()).limit(40).all()
     return {"sistemas": lista, "incidencias": [i.to_dict() for i in incidencias], "intervalo_min": INTERVALO_MIN, "intervalo_auto_min": INTERVALO_AUTO_MIN,
-            "silencios": silencios(), "silencio_min": SILENCIO_MIN}
+            "silencios": silencios(), "silencio_min": SILENCIO_MIN, "cuarentenas": cuarentenas()}
