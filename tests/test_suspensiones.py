@@ -345,3 +345,12 @@ def test_piden_sesion(http, a, conf, sistemas):
     for ruta in (f"{i}/suspender", f"{i}/avisado", "config"):
         assert http.post(f"/api/central/impagos/{ruta}", json={}).status_code == 401
     assert cortes(sistemas) == []
+
+
+def test_el_panel_anterior_sigue_valiendo(http, a, conf):
+    """Mientras no se publica el panel nuevo, el antiguo devuelve toda la configuración con «activo» cambiado."""
+    c = conf(modo="apagado")["config"]
+    c = http.post("/api/central/impagos/config", json={**c, "activo": True}, headers=a).get_json()["config"]
+    assert c["modo"] == "proponer"
+    c = http.post("/api/central/impagos/config", json={**c, "activo": False}, headers=a).get_json()["config"]
+    assert c["modo"] == "apagado" and c["max_dia"] == 3

@@ -238,3 +238,13 @@ def test_la_orden_a_mano_funciona_y_pide_la_base(tmp_path):
     for orden in ("subir", "estado"):
         r = subprocess.run([sys.executable, "-W", "ignore", "gestionar_base.py", orden], cwd=RAIZ, env=env, capture_output=True, timeout=60)
         assert r.returncode == 0 and ULTIMA in r.stdout.decode("utf-8"), r.stderr.decode("utf-8", "replace")[-500:]
+
+
+def test_la_version_0002_se_puede_quitar_solo_si_no_perderia_avisos(base):
+    base.sql("INSERT INTO locales_clientes (id, sistema, slug, nombre, deuda_desde) VALUES (1, 'parking', 'x', 'Inventado', '2027-01-01')")
+    base.bajar("0001")
+    assert "deuda_desde" not in base.columnas("locales_clientes") and base.sql("SELECT nombre FROM locales_clientes") == [("Inventado",)]
+    base.subir()
+    base.sql("UPDATE locales_clientes SET aviso_impago_en = '2027-01-01 09:00:00'")
+    with pytest.raises(RuntimeError, match="ya tiene datos"):
+        base.bajar("0001")
