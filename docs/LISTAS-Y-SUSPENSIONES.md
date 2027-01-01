@@ -14,8 +14,8 @@ Cada sistema manda su lista completa cada 10 minutos. Antes de tocar nada se val
 
 ## Suspensiones (`central_extra.py`, «Suspensión por impago»)
 
-Modos: apagado (de fábrica), proponer y automático. El automático está cerrado (`AUTOMATICO_LISTO = False`) hasta la
-entrega 2. Lo que estuviera encendido antes pasa a «proponer».
+Modos: apagado (de fábrica), proponer y automático. El automático está cerrado (`AUTOMATICO_LISTO = False`) hasta
+que los nueve sistemas estén actualizados (ver `PAGOS.md`). Lo que estuviera encendido antes pasa a «proponer».
 
 Las seis condiciones están en `_plan_impago` y se repiten en `_reservar_suspension`, justo antes de dar la orden.
 Máximos: al día (0–50, de inicio 3) y por sistema (1–100 %, de inicio 10 %, siempre al menos 1).
