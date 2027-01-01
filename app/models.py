@@ -119,7 +119,7 @@ class Reparacion(db.Model):
     categoria = db.Column(db.String(40))  # redes, camaras, impresoras, mantenimiento_empresas...
     direccion_servicio = db.Column(db.String(200))  # solo para 'domicilio'
     wifi_ssid = db.Column(db.String(80))  # solo si el servicio es de redes/instalación
-    wifi_password = db.Column(db.String(120))
+    wifi_password = db.Column(db.String(120))  # cifrada: ver app/secretos.py (SQLite no corta por longitud)
     marca = db.Column(db.String(60))
     modelo = db.Column(db.String(60))
     urgente = db.Column(db.Boolean, default=False)
@@ -146,6 +146,7 @@ class Reparacion(db.Model):
     presupuesto_descripcion = db.Column(db.Text)
     presupuesto_estado = db.Column(db.String(20))
     presupuesto_fecha = db.Column(db.DateTime)
+    presupuesto_version = db.Column(db.Integer)  # vacío = 1. Cambia con el importe o la descripción
 
     # Mantenimientos: si la orden es "un mes" de un contrato de mantenimiento, aquí va el
     # contrato y el mes ("2026-11"). Esas órdenes no salen en el tablero de reparaciones:
@@ -187,7 +188,7 @@ class Reparacion(db.Model):
             "categoria": self.categoria,
             "direccion_servicio": self.direccion_servicio,
             "wifi_ssid": self.wifi_ssid,
-            "wifi_password": self.wifi_password,
+            "tiene_wifi_password": bool(self.wifi_password),  # la contraseña solo se da al pulsar (app/secretos.py)
             "marca": self.marca,
             "modelo": self.modelo,
             "urgente": bool(self.urgente),
@@ -207,6 +208,7 @@ class Reparacion(db.Model):
             "presupuesto_descripcion": self.presupuesto_descripcion,
             "presupuesto_estado": self.presupuesto_estado,
             "presupuesto_fecha": _iso_utc(self.presupuesto_fecha),
+            "presupuesto_version": self.presupuesto_version or 1,
             "contrato_id": self.contrato_id,
             "periodo": self.periodo,
         }
@@ -436,6 +438,8 @@ class MovimientoFinanciero(db.Model):
     anulado = db.Column(db.Boolean, default=False)
     motivo_anulacion = db.Column(db.String(200))
     anula_a_id = db.Column(db.Integer, db.ForeignKey("movimientos_financieros.id"), nullable=True)
+    id_operacion = db.Column(db.String(80))  # número único de la pantalla: el mismo cobro mandado dos veces se guarda una
+    __table_args__ = (db.Index("ux_movimientos_id_operacion", "id_operacion", unique=True),)
 
     def to_dict(self):
         return {
@@ -589,6 +593,49 @@ class Factura(db.Model):
             "emisor_nif": self.emisor_nif,
             "emisor_direccion": self.emisor_direccion,
         }
+
+
+class FacturaCobro(db.Model):
+    """De qué cobros sale cada factura. La clave es el cobro: no puede estar en dos."""
+    __tablename__ = "facturas_cobros"
+    movimiento_id = db.Column(db.Integer, db.ForeignKey("movimientos_financieros.id"), primary_key=True, autoincrement=False)
+    factura_id = db.Column(db.Integer, db.ForeignKey("facturas.id"), nullable=False, index=True)
+
+
+class FacturaIncidencia(db.Model):
+    """Por qué falta un número de factura."""
+    __tablename__ = "facturas_incidencias"
+    id = db.Column(db.Integer, primary_key=True)
+    numero = db.Column(db.String(20), nullable=False, unique=True)
+    causa = db.Column(db.String(300), nullable=False)
+    creada = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class PresupuestoDecision(db.Model):
+    """Lo que aceptó o rechazó el cliente, tal como estaba en ese momento (app/presupuestos_firmados.py)."""
+    __tablename__ = "presupuestos_decisiones"
+    id = db.Column(db.Integer, primary_key=True)
+    reparacion_id = db.Column(db.Integer, db.ForeignKey("reparaciones.id"), nullable=False, index=True)
+    version = db.Column(db.Integer, nullable=False)
+    decision = db.Column(db.String(10), nullable=False)
+    equipo = db.Column(db.String(120), nullable=False)
+    importe = db.Column(db.Numeric(10, 2), nullable=False)
+    descripcion = db.Column(db.Text)
+    presupuesto_fecha = db.Column(db.DateTime)
+    decidido_en = db.Column(db.DateTime, nullable=False)
+    nombre = db.Column(db.String(120))
+    ip = db.Column(db.String(45))
+    firma_id = db.Column(db.Integer)
+    firma_huella = db.Column(db.String(64))
+    huella = db.Column(db.String(64), nullable=False)
+    anonimizada = db.Column(db.DateTime)
+    __table_args__ = (db.Index("ux_presupuestos_aceptado", "reparacion_id", "version", unique=True, sqlite_where=db.text("decision = 'aceptado'")),)
+
+    def to_dict(self):
+        from app.presupuestos_firmados import integra
+        return {"id": self.id, "version": self.version, "decision": self.decision, "importe": float(self.importe),
+                "descripcion": self.descripcion, "fecha": _iso_utc(self.decidido_en), "nombre": self.nombre, "ip": self.ip,
+                "huella": self.huella, "integra": integra(self)}
 
 
 class Firma(db.Model):
@@ -771,11 +818,12 @@ class ContratoMantenimiento(db.Model):
     servicio = db.Column(db.String(100), nullable=False)
     direccion = db.Column(db.String(200))
     wifi_ssid = db.Column(db.String(80))
-    wifi_password = db.Column(db.String(120))
+    wifi_password = db.Column(db.String(120))  # cifrada: ver app/secretos.py (SQLite no corta por longitud)
     tareas = db.Column(db.Text)  # lo que incluye: una tarea por línea
     cuota = db.Column(db.Numeric(10, 2), nullable=False, default=0)
     estado = db.Column(db.String(20), nullable=False, default="activo")  # activo / pendiente / baja
     fecha_inicio = db.Column(db.Date)
+    baja_en = db.Column(db.DateTime)
     notas = db.Column(db.Text)
     creado_en = db.Column(db.DateTime, default=datetime.utcnow)
 
@@ -791,7 +839,7 @@ class ContratoMantenimiento(db.Model):
             "servicio": self.servicio,
             "direccion": self.direccion,
             "wifi_ssid": self.wifi_ssid,
-            "wifi_password": self.wifi_password,
+            "tiene_wifi_password": bool(self.wifi_password),  # la contraseña solo se da al pulsar (app/secretos.py)
             "tareas": self.lista_tareas(),
             "cuota": float(self.cuota or 0),
             "estado": self.estado,

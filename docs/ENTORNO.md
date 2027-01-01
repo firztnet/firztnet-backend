@@ -50,6 +50,8 @@ GitHub las ejecuta en cada subida. Para que Railway las espere hay que activar �
 | `ADMIN_USERNAME` | Usuario (si falta, `admin`) | Recomendada |
 | `DATABASE_URL` | Dónde está la base de datos | Sí, en el disco permanente |
 | `FOTOS_DIR`, `FIRMAS_DIR` | Carpetas de fotos y firmas | Sí, en el disco permanente |
+| `CLAVE_DATOS` | Cifra las contraseñas WiFi de los clientes | Recomendada |
+| `BORRAR_WIFI_TERMINADOS` | Con `true`, las borra 7 días después de terminar | No |
 | `POS_COPIAS_DIR` | Copias de las tiendas (si falta, usa el disco permanente) | No |
 | `CLAVES_SISTEMAS` | Clave de cada uno de los nueve sistemas | Sí |
 | `SISTEMAS_URLS` | Cambia la dirección de algún sistema | No |

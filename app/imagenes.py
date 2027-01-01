@@ -9,7 +9,7 @@ import io
 
 MAX_PIXELES = 40_000_000
 MAX_PIXELES_FIRMA = 12_000_000
-MAX_FIRMA = 2 * 1024 * 1024  # en base64; una firma dibujada ocupa mucho menos
+MAX_FIRMA = 1024 * 1024 * 4 // 3  # en base64: 1 MB de imagen; una firma dibujada ocupa mucho menos
 
 TIPOS = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp", "heic": "image/heic"}
 _MARCAS_HEIC = (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1")

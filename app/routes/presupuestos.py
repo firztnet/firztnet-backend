@@ -1,27 +1,26 @@
-from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from flask import Blueprint, request, jsonify, send_file
 from app import db
-from app.models import Reparacion, ConfiguracionNegocio, Firma
+from app.models import Reparacion, ConfiguracionNegocio
 from app.pdf_generator import generar_pdf_presupuesto
 from app.firmas import ruta_completa
+from app.presupuestos_firmados import cambiar, firma_vigente
 
 presupuestos_bp = Blueprint("presupuestos", __name__)
 
 
 @presupuestos_bp.post("/reparaciones/<int:rep_id>/presupuesto")
 def crear_o_editar_presupuesto(rep_id):
-    """Crea o actualiza el presupuesto de una reparación. Si ya estaba
-    aceptado/rechazado y lo cambias, vuelve a quedar pendiente (hay que
-    pedir que lo acepte de nuevo)."""
+    """Crea o cambia el presupuesto. Si cambia algo de lo que ya había, es una versión nueva y el cliente tiene que aceptarla."""
     reparacion = Reparacion.query.get_or_404(rep_id)
     data = request.get_json() or {}
-    if "importe" not in data:
-        return jsonify({"error": "Falta el importe"}), 400
-
-    reparacion.presupuesto_importe = data["importe"]
-    reparacion.presupuesto_descripcion = data.get("descripcion")
-    reparacion.presupuesto_estado = "pendiente"
-    reparacion.presupuesto_fecha = datetime.utcnow()
+    try:
+        importe = Decimal(str(data.get("importe")).strip().replace(",", ".")).quantize(Decimal("0.01"))
+    except InvalidOperation:
+        return jsonify({"error": "Falta el importe o no es un número"}), 400
+    if not importe.is_finite() or not 0 <= importe <= 100000:
+        return jsonify({"error": "El importe no es válido"}), 400
+    cambiar(reparacion, importe, data.get("descripcion"))
     db.session.commit()
     return jsonify(reparacion.to_dict())
 
@@ -35,11 +34,7 @@ def descargar_presupuesto(rep_id):
         return jsonify({"error": "Esta reparación todavía no tiene presupuesto"}), 400
 
     negocio = ConfiguracionNegocio.obtener()
-    firma = (
-        Firma.query.filter_by(reparacion_id=rep_id, tipo="presupuesto")
-        .order_by(Firma.id.desc())
-        .first()
-    )
+    firma = firma_vigente(reparacion)
     firma_ruta = ruta_completa(firma.nombre_archivo) if firma else None
 
     buffer = generar_pdf_presupuesto(reparacion, negocio, firma_ruta)

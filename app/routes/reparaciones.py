@@ -4,8 +4,19 @@ from app import db
 from app.models import Reparacion, Cliente, ReparacionRepuesto, Repuesto, Firma, PlantillaMensaje, ChecklistItem, MovimientoFinanciero
 from app.firmas import guardar_firma_png
 from app.notificaciones import renderizar_plantilla, generar_enlace_whatsapp_texto
+from app.secretos import guardar_wifi, leer, NoSePuedeLeer
 
 reparaciones_bp = Blueprint("reparaciones", __name__)
+
+
+def responder_wifi(objeto):
+    """La contraseña WiFi solo sale por aquí, cuando la pides, y el navegador no la guarda."""
+    try:
+        respuesta = jsonify({"wifi_password": leer(objeto.wifi_password)})
+    except NoSePuedeLeer as e:
+        return jsonify({"error": str(e)}), 409
+    respuesta.headers["Cache-Control"] = "no-store"
+    return respuesta
 
 
 def generar_numero_orden():
@@ -104,7 +115,14 @@ def obtener_reparacion(rep_id):
     data["movimientos"] = [m.to_dict() for m in reparacion.movimientos]
     data["checklist"] = [c.to_dict() for c in ChecklistItem.query.filter_by(reparacion_id=rep_id).order_by(ChecklistItem.orden).all()]
     data["firmas"] = [f.to_dict() for f in Firma.query.filter_by(reparacion_id=rep_id).order_by(Firma.fecha.desc()).all()]
+    from app.presupuestos_firmados import historial
+    data["presupuesto_decisiones"] = [d.to_dict() for d in historial(rep_id)]
     return jsonify(data)
+
+
+@reparaciones_bp.post("/<int:rep_id>/wifi")
+def ver_wifi(rep_id):
+    return responder_wifi(Reparacion.query.get_or_404(rep_id))
 
 
 @reparaciones_bp.patch("/<int:rep_id>")
@@ -151,8 +169,7 @@ def editar_reparacion(rep_id):
         reparacion.tecnico = data["tecnico"]
     if "wifi_ssid" in data:
         reparacion.wifi_ssid = data["wifi_ssid"]
-    if "wifi_password" in data:
-        reparacion.wifi_password = data["wifi_password"]
+    guardar_wifi(reparacion, data)
     db.session.commit()
     return jsonify(reparacion.to_dict())
 
@@ -322,69 +339,27 @@ def buscar_por_serie(numero_serie):
 
 @reparaciones_bp.post("/<int:rep_id>/cobrar-y-facturar")
 def cobrar_y_facturar(rep_id):
-    """1 clic: registra el cobro Y emite la factura de golpe, sobre el
-    total acumulado de la reparación (incluyendo este cobro)."""
-    from decimal import Decimal
-    from app.models import MovimientoFinanciero, Factura, ConfiguracionNegocio
-    from app.routes.facturas import generar_numero_factura, datos_emisor_incompletos, congelar_emisor
+    """1 clic: registra el cobro Y factura lo que esté cobrado sin facturar. O se guardan los dos, o ninguno."""
+    from app import facturacion
+    from app.cobros import ErrorCobro
+    from app.routes.finanzas import leer_importe
 
     reparacion = Reparacion.query.get_or_404(rep_id)
-    if not reparacion.cliente:
-        return jsonify({"error": "Esta reparación no tiene cliente asociado"}), 400
-
-    if Factura.query.filter_by(reparacion_id=rep_id).first():
-        return jsonify({"error": "Esta reparación ya tiene una factura emitida. Genera una nueva reparación o usa el cobro normal sin refacturar."}), 400
-
     data = request.get_json() or {}
     if data.get("monto") in (None, ""):
         return jsonify({"error": "El monto es obligatorio"}), 400
-    from app.routes.finanzas import leer_importe
     importe, error_importe = leer_importe(data["monto"])
     if error_importe:
         return jsonify({"error": error_importe}), 400
-
-    # Se comprueba ANTES de registrar el cobro, para no dejar un cobro sin su factura.
-    error_emisor = datos_emisor_incompletos(ConfiguracionNegocio.obtener())
-    if error_emisor:
-        return jsonify({"error": error_emisor + " (No se ha registrado el cobro: usa \"Registrar cobro\" si solo quieres cobrar.)"}), 400
-
-    movimiento = MovimientoFinanciero(
-        reparacion_id=rep_id,
-        tipo="ingreso",
-        concepto=(data.get("concepto") or "Reparación")[:120],
-        monto=importe,
-        metodo_pago=data.get("metodo_pago"),
-    )
-    db.session.add(movimiento)
-    db.session.flush()  # para que el cobro ya cuente en el total antes de facturar
-
-    ingresos = MovimientoFinanciero.query.filter_by(reparacion_id=rep_id, tipo="ingreso").all()
-    total_cobrado = sum((m.monto for m in ingresos), Decimal("0"))
-
-    negocio = ConfiguracionNegocio.obtener()
-    iva_pct = negocio.iva_pct if negocio.iva_pct is not None else Decimal("21")
-    base_imponible = (total_cobrado / (1 + iva_pct / 100)).quantize(Decimal("0.01"))
-    iva_importe = (total_cobrado - base_imponible).quantize(Decimal("0.01"))
-
-    factura = Factura(
-        numero=generar_numero_factura(),
-        reparacion_id=rep_id,
-        cliente_id=reparacion.cliente.id,
-        concepto=data.get("concepto_factura") or f"Reparación de {reparacion.equipo}",
-        base_imponible=base_imponible,
-        iva_pct=iva_pct,
-        iva_importe=iva_importe,
-        total=total_cobrado,
-        # Antes este botón no copiaba los datos del cliente: si luego lo borrabas por
-        # RGPD, la factura se quedaba sin su nombre ni su NIF.
-        cliente_nombre_congelado=reparacion.cliente.nombre,
-        cliente_nif_congelado=reparacion.cliente.nif,
-    )
-    congelar_emisor(factura, negocio)
-    db.session.add(factura)
-    db.session.commit()
-
-    return jsonify({"movimiento": movimiento.to_dict(), "factura": factura.to_dict()}), 201
+    try:
+        cobro, factura, nuevo = facturacion.cobrar_y_emitir(reparacion, importe, facturacion.leer_operacion(data.get("id_operacion")),
+                                                            data.get("concepto"), data.get("metodo_pago"), data.get("concepto_factura"))
+    except facturacion.ErrorFactura as e:
+        aviso = " (No se ha registrado el cobro: usa \"Registrar cobro\" si solo quieres cobrar.)" if "Ajustes" in str(e) else ""
+        return jsonify({"error": str(e) + aviso}), e.codigo
+    except ErrorCobro as e:
+        return jsonify({"error": str(e)}), e.codigo
+    return jsonify({"movimiento": cobro.to_dict(), "factura": factura.to_dict()}), 201 if nuevo else 200
 
 
 @reparaciones_bp.delete("/<int:rep_id>")
@@ -439,7 +414,8 @@ def eliminar_reparacion(rep_id):
             repuestos_devueltos += uso.cantidad
         db.session.delete(uso)
 
-    from app.models import VisitaMantenimiento
+    from app.models import PresupuestoDecision, VisitaMantenimiento
+    PresupuestoDecision.query.filter_by(reparacion_id=rep_id).delete()
     for visita in VisitaMantenimiento.query.filter_by(reparacion_id=rep_id).all():
         if visita.firma_archivo:
             archivos_a_borrar.append(ruta_firma(visita.firma_archivo))

@@ -258,7 +258,7 @@ MODULOS_EXTRA = {
                 "sistemas": ("parking",)},
     "web_parking": {"nombre": "Web del parking", "detalle": "Página web propia del parking en su dirección, con plazas libres, precios, servicios, mapa, reservas online y su QR",
                     "sistemas": ("parking",)},
-    "verifactu": {"nombre": "Veri*Factu · Hacienda", "detalle": "Tickets y facturas registrados con QR y enviados solos a la AEAT (obligatorio en 2027). "
+    "verifactu": {"nombre": "Veri*Factu · Hacienda", "detalle": "Tickets y facturas registrados con QR y enviados solos a la AEAT (obligatorio antes del 6 de octubre de 2028). "
                   "Si se quita después de activarlo, su programa sigue registrando (la ley lo exige) y le sale un aviso de pago pendiente",
                   "sistemas": ("pos",)},
     "ventas_movil": {"nombre": "Ventas en el móvil", "detalle": "El titular ve desde su móvil lo que vende la tienda: ventas, ganancia, caja, horas y productos, "

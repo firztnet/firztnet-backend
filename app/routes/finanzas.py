@@ -1,6 +1,7 @@
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from flask import Blueprint, request, jsonify
+from sqlalchemy.exc import IntegrityError
 from app import db
 from app.models import MovimientoFinanciero
 
@@ -48,6 +49,14 @@ def crear_movimiento():
     importe, error = leer_importe(data["monto"])
     if error:
         return jsonify({"error": error}), 400
+    from app.facturacion import ErrorFactura, cobro_repetido, leer_operacion
+    try:
+        id_operacion = leer_operacion(data.get("id_operacion"))
+        previo = cobro_repetido(id_operacion, data.get("reparacion_id"), data["tipo"], importe)
+    except ErrorFactura as e:
+        return jsonify({"error": str(e)}), e.codigo
+    if previo:
+        return jsonify(previo.to_dict())
 
     movimiento = MovimientoFinanciero(
         reparacion_id=data.get("reparacion_id"),
@@ -55,9 +64,17 @@ def crear_movimiento():
         concepto=(data.get("concepto") or "")[:120] or None,
         monto=importe,
         metodo_pago=data.get("metodo_pago"),
+        id_operacion=id_operacion,
     )
     db.session.add(movimiento)
-    db.session.commit()
+    try:
+        db.session.commit()
+    except IntegrityError:  # la otra petición con el mismo número ha llegado antes
+        db.session.rollback()
+        previo = cobro_repetido(id_operacion, data.get("reparacion_id"), data["tipo"], importe) if id_operacion else None
+        if not previo:
+            raise
+        return jsonify(previo.to_dict())
     return jsonify(movimiento.to_dict()), 201
 
 

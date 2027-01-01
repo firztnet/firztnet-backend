@@ -211,6 +211,11 @@ def create_app(tareas=True):
             return {"estado": "error", "base_de_datos": "no responde", "servicio": "Firztnet - gestión de reparaciones", "version": version}, 503
         return {"estado": "ok", "base_de_datos": "ok", "servicio": "Firztnet - gestión de reparaciones", "version": version}
 
+    @app.get("/api/wifi/estado")
+    def estado_wifi():
+        from app.secretos import estado
+        return estado()
+
     @app.errorhandler(413)
     def _archivo_demasiado_grande(e):
         from flask import jsonify
@@ -271,6 +276,12 @@ def _programar_backup_automatico(app):
         with app.app_context():
             from app.backup import crear_backup_zip
             from app.notificaciones import enviar_documento_telegram, enviar_telegram
+            try:
+                from app.secretos import mantenimiento
+                mantenimiento()  # antes de la copia, para que las contraseñas WiFi ya vayan cifradas en ella
+            except Exception as e:
+                db.session.rollback()
+                enviar_telegram(f"⚠️ No se han podido repasar las contraseñas WiFi guardadas: {e}")
             try:
                 nombre_archivo, buffer = crear_backup_zip()
                 contenido = buffer.read()

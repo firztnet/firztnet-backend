@@ -20,6 +20,7 @@ from app.models import (
     VisitaMantenimiento, ESTADOS_CONTRATO,
 )
 from app.horario import hoy_madrid
+from app.secretos import guardar_wifi
 
 mantenimientos_bp = Blueprint("mantenimientos", __name__)
 
@@ -173,13 +174,13 @@ def crear_contrato():
             servicio=servicio,
             direccion=_texto(data, "direccion", 200),
             wifi_ssid=_texto(data, "wifi_ssid", 80),
-            wifi_password=_texto(data, "wifi_password", 120),
             tareas=_texto(data, "tareas", 5000),
             notas=_texto(data, "notas", 5000),
             cuota=cuota,
             estado=data.get("estado") if data.get("estado") in ESTADOS_CONTRATO else "activo",
             fecha_inicio=hoy_madrid(),
         )
+        guardar_wifi(contrato, data)
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
 
@@ -234,6 +235,12 @@ def obtener_contrato(contrato_id):
     return jsonify(_contrato_completo(contrato))
 
 
+@mantenimientos_bp.post("/contratos/<int:contrato_id>/wifi")
+def ver_wifi(contrato_id):
+    from app.routes.reparaciones import responder_wifi
+    return responder_wifi(ContratoMantenimiento.query.get_or_404(contrato_id))
+
+
 @mantenimientos_bp.patch("/contratos/<int:contrato_id>")
 def editar_contrato(contrato_id):
     contrato = ContratoMantenimiento.query.get_or_404(contrato_id)
@@ -244,9 +251,10 @@ def editar_contrato(contrato_id):
             if not servicio:
                 return jsonify({"error": "El servicio no puede quedar vacío"}), 400
             contrato.servicio = servicio
-        for campo, maximo in (("direccion", 200), ("wifi_ssid", 80), ("wifi_password", 120), ("tareas", 5000), ("notas", 5000)):
+        for campo, maximo in (("direccion", 200), ("wifi_ssid", 80), ("tareas", 5000), ("notas", 5000)):
             if campo in data:
                 setattr(contrato, campo, _texto(data, campo, maximo))
+        guardar_wifi(contrato, data)
         if "cuota" in data:
             contrato.cuota = _leer_cuota(data["cuota"])
             # La cuota nueva vale para el mes en curso y los siguientes que aún no tengan cobros;
@@ -258,6 +266,8 @@ def editar_contrato(contrato_id):
         if "estado" in data:
             if data["estado"] not in ESTADOS_CONTRATO:
                 return jsonify({"error": "Estado no válido"}), 400
+            if data["estado"] != contrato.estado:
+                contrato.baja_en = datetime.utcnow() if data["estado"] == "baja" else None
             contrato.estado = data["estado"]
     except ValueError as e:
         return jsonify({"error": str(e)}), 400

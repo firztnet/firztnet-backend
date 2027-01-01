@@ -210,7 +210,6 @@ def test_una_fecha_mala_no_tumba_cobros(http, a):
 
 # ---------- Documentos y datos a la vista (entrega 3) ----------
 
-@pendiente("3.1", "I4: un presupuesto aceptado se puede rechazar después")
 def test_un_presupuesto_aceptado_queda_cerrado(http, a):
     o = orden_de_taller(http, a, presupuesto_importe=100, estado_actual="diagnostico")
     ruta = f"/api/seguimiento/{o['token']}/presupuesto/firmar"
@@ -233,7 +232,6 @@ def test_una_firma_falsa_se_rechaza_con_un_mensaje(http, a):
     assert codigo == 400
 
 
-@pendiente("3.2", "I5: el mismo cobro se factura dos veces")
 def test_un_cobro_solo_se_factura_una_vez(http, a):
     o = orden_de_taller(http, a, cobrado=100)
     exigir(http.post("/api/facturas", json={"reparacion_id": o["id"]}, headers=a).status_code == 201)
@@ -241,7 +239,6 @@ def test_un_cobro_solo_se_factura_una_vez(http, a):
     assert contar(http, Factura, reparacion_id=o["id"]) == 1
 
 
-@pendiente("3.2", "I5: la segunda factura vuelve a incluir el anticipo ya facturado")
 def test_anticipo_y_resto_son_dos_facturas_sin_repetir_importe(http, a):
     o = orden_de_taller(http, a, cobrado=40)
     exigir(http.post("/api/facturas", json={"reparacion_id": o["id"]}, headers=a).status_code == 201)
@@ -251,7 +248,6 @@ def test_anticipo_y_resto_son_dos_facturas_sin_repetir_importe(http, a):
         assert sorted(float(f.total) for f in Factura.query.filter_by(reparacion_id=o["id"])) == [40, 60]
 
 
-@pendiente("3.2", "N8: cobrar y facturar dos veces A LA VEZ (una detrás de otra ya se rechaza)")
 def test_cobrar_y_facturar_a_la_vez_no_duplica(http, a, monkeypatch):
     o = orden_de_taller(http, a)
     from app.routes import facturas
@@ -277,7 +273,6 @@ def test_cobrar_y_facturar_a_la_vez_no_duplica(http, a, monkeypatch):
     assert (contar(http, MovimientoFinanciero, reparacion_id=o["id"]), contar(http, Factura, reparacion_id=o["id"])) == (1, 1)
 
 
-@pendiente("3.3", "I3: la contraseña WiFi sale en la consulta pública")
 def test_la_wifi_no_sale_en_el_seguimiento_publico(http, a):
     o = orden_de_taller(http, a, wifi_ssid="Red-Inventada", wifi_password="clave-wifi-inventada")
     r = http.post("/api/seguimiento/buscar", json={"numero_orden": o["numero"], "identificador": "600000001"})

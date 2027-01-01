@@ -1,10 +1,9 @@
 from urllib.parse import quote
 from datetime import datetime
 from flask import Blueprint, jsonify, request
-from app.ip import ip_cliente
 from app import db
-from app.models import Reparacion, ConfiguracionNegocio, Firma, SolicitudServicio
-from app.firmas import guardar_firma_png
+from app.models import Reparacion, ConfiguracionNegocio, SolicitudServicio
+from app.presupuestos_firmados import ErrorPresupuesto, decidir, version
 from app import limiter
 
 seguimiento_bp = Blueprint("seguimiento", __name__)
@@ -66,7 +65,6 @@ def _respuesta_seguimiento(reparacion):
         "token_seguimiento": reparacion.token_seguimiento,
         "numero_orden": reparacion.numero_orden,
         "wifi_ssid": reparacion.wifi_ssid,
-        "wifi_password": reparacion.wifi_password,
         "tipo_trabajo": reparacion.tipo_trabajo or "taller",
         "equipo": reparacion.equipo,
         "estado_actual": reparacion.estado_actual,
@@ -81,6 +79,7 @@ def _respuesta_seguimiento(reparacion):
             "importe": float(reparacion.presupuesto_importe),
             "descripcion": reparacion.presupuesto_descripcion,
             "estado": reparacion.presupuesto_estado,
+            "version": version(reparacion),
         } if reparacion.presupuesto_importe is not None else None,
     }
 
@@ -234,34 +233,14 @@ def firmar_presupuesto(token):
     if aceptado is None:
         return jsonify({"error": "Falta indicar si se acepta o rechaza"}), 400
 
-    reparacion.presupuesto_estado = "aceptado" if aceptado else "rechazado"
-
-    if aceptado:
-        firma_png = data.get("firma_png")
-        if not firma_png:
-            return jsonify({"error": "Falta la firma para aceptar el presupuesto"}), 400
-        try:
-            nombre_archivo, _ = guardar_firma_png(firma_png, reparacion.id, "presupuesto")
-        except ValueError:
-            db.session.rollback()  # el presupuesto sigue como estaba
-            return jsonify({"error": "La firma no ha llegado bien. Vuelve a dibujarla."}), 400
-        firma = Firma(
-            reparacion_id=reparacion.id,
-            tipo="presupuesto",
-            nombre_firmante=data.get("nombre_firmante") or (reparacion.cliente.nombre if reparacion.cliente else None),
-            nombre_archivo=nombre_archivo,
-            ip_aceptacion=ip_cliente(),  # solo si está comprobada (ver app/ip.py)
-        )
-        db.session.add(firma)
-
-        # Al aceptar el presupuesto, avanza sola al siguiente paso — el
-        # cliente ya dio luz verde para empezar a trabajar en ello.
-        if reparacion.estado_actual == "diagnostico":
-            reparacion.estado_actual = "reparacion"
-        elif reparacion.estado_actual == "contratado":
-            reparacion.estado_actual = "en_proceso"
-
-    db.session.commit()
+    vista = data.get("version")
+    try:
+        nuevo = decidir(reparacion, bool(aceptado), data.get("firma_png"), data.get("nombre_firmante"), vista if isinstance(vista, int) else None)
+    except ErrorPresupuesto as e:
+        return jsonify({"error": str(e)}), e.codigo
+    reparacion = Reparacion.query.filter_by(token_seguimiento=token).first()
+    if not nuevo:
+        return jsonify(_respuesta_seguimiento(reparacion))
 
     from app.notificaciones import enviar_telegram
     cliente_nombre = reparacion.cliente.nombre if reparacion.cliente else "—"

@@ -206,6 +206,8 @@ def olvidar_cliente(cliente_id):
 
         # Datos personales/sensibles dentro de la propia reparación
         # (dirección, WiFi) — el equipo, fechas y cobros SÍ se conservan.
+        from app.presupuestos_firmados import anonimizar
+        anonimizar(rep.id)  # queda qué se aceptó y cuándo, sin el nombre, la IP ni la firma
         rep.direccion_servicio = None
         rep.wifi_ssid = None
         rep.wifi_password = None
