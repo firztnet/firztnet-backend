@@ -530,9 +530,9 @@ def _cuadrar_fotos(t, productos):
 def _foto_cuadrada(datos, formato="WEBP"):
     """Cuadrada de 600×600 sobre fondo blanco, sin los datos ocultos de la cámara (ubicación, modelo…)."""
     from PIL import Image, ImageOps
-    im = Image.open(io.BytesIO(datos))
-    if im.format not in ("JPEG", "PNG", "WEBP") or im.width * im.height > 40_000_000:
-        raise ValueError("Formato no admitido")
+
+    from app.imagenes import abrir
+    im = abrir(datos)  # solo JPG, PNG o WEBP (ver app/imagenes.py)
     im.draft("RGB", (FOTO_LADO * 2, FOTO_LADO * 2))
     im = ImageOps.exif_transpose(im).convert("RGBA")
     im = ImageOps.contain(im, (FOTO_LADO, FOTO_LADO), Image.LANCZOS) if max(im.size) > FOTO_LADO else im

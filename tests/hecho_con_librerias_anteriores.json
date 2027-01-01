@@ -1,0 +1,16 @@
+{
+ "aviso": "Claves inventadas solo para las pruebas. Hecho con cryptography 44.0.0 y PyJWT 2.9.0.",
+ "clave_pos": "5Di0m3DmzN/YStAX6eEqMKIisJ41XKHMTrxhO48iTcU=",
+ "licencia": {
+  "tienda": "Tienda Inventada ñ",
+  "maquina": "000000000000",
+  "hasta": "2027-02-01"
+ },
+ "licencia_firmada": "eyJoYXN0YSI6IjIwMjctMDItMDEiLCJtYXF1aW5hIjoiMDAwMDAwMDAwMDAwIiwidGllbmRhIjoiVGllbmRhIEludmVudGFkYSDDsSJ9.0a3v9ZjjucEEtUqZU4FoBKV-ZqqlzJzJ1Pu-XwhlLy22g5z7810s109gl94X420Ma7KFGelWuk68b_l5P3i6Cw",
+ "clave_copia": "l_Dw9yS0NnNr0sqmOv6CrFMAUhvyftEG7WmSZcZB3AU=",
+ "copia": "gAAAAABrN6ZajIt6JJ8ac4e0uKIykFbltWdGWlkJMV1HY6Yc65u8KnoFNzs8tZkN2pAsuZgEqKyfOEpgjxPRPyNK5TbYfcr-Q6V4LD6MvQh7_Yw50zyhUr0=",
+ "vapid_pem": "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgnUyCDM1O609Onczt\nNKgNBLJaAQPO5PNxJ2M1zXQKQvahRANCAAS4ZXES1dKL43gfyw5UxRO4d5oxi9EQ\nY2zhl+LOT9rJBIoswo3LQ3wfNq1eEQmLocrOk/sBuupZP3gAPv2UF2ec\n-----END PRIVATE KEY-----\n",
+ "vapid_publica": "BLhlcRLV0ovjeB_LDlTFE7h3mjGL0RBjbOGX4s5P2skEiizCjctDfB82rV4RCYuhys6T-wG66lk_eAA-_ZQXZ5w",
+ "secreto": "c31910d33e36f23a765d8eeab167b48a0b682458d641f9d22682737b63d4a896",
+ "sesion": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZG1pbiIsImV4cCI6MTc5OTAwMDAwMH0.JE41N2Tstio-1pEtxwbo3ulx0rWrlXlghnPKkolFZTo"
+}

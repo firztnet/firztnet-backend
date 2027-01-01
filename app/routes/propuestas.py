@@ -11,6 +11,7 @@ from datetime import datetime
 
 from flask import Blueprint, jsonify, request
 
+from app.imagenes import leer_firma
 from app.ip import ip_cliente
 from app import db, limiter
 from app.models import Cliente, ConfiguracionNegocio, LineaPropuesta, Propuesta
@@ -230,6 +231,10 @@ def publico_responder(token):
             return jsonify({"error": "Escribe tu nombre para aceptarlo"}), 400
         if not firma.startswith("data:image/png;base64,") or len(firma) > MAX_FIRMA:
             return jsonify({"error": "Firma en el recuadro para aceptarlo"}), 400
+        try:
+            leer_firma(firma)
+        except ValueError:
+            return jsonify({"error": "La firma no ha llegado bien. Vuelve a dibujarla."}), 400
         p.estado = "aceptado"
         p.firma_nombre = nombre
         p.firma_png = firma

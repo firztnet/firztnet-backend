@@ -263,7 +263,10 @@ def firmar_entrega(rep_id):
     if not firma_png:
         return jsonify({"error": "Falta la firma"}), 400
 
-    nombre_archivo, _ = guardar_firma_png(firma_png, reparacion.id, "entrega")
+    try:
+        nombre_archivo, _ = guardar_firma_png(firma_png, reparacion.id, "entrega")
+    except ValueError:
+        return jsonify({"error": "La firma no ha llegado bien. Vuelve a dibujarla."}), 400
     firma = Firma(
         reparacion_id=reparacion.id,
         tipo="entrega",

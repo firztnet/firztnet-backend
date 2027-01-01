@@ -224,7 +224,7 @@ def test_un_presupuesto_aceptado_queda_cerrado(http, a):
         assert [f.nombre_firmante for f in Firma.query.filter_by(reparacion_id=o["id"])] == ["Uno"]
 
 
-@pendiente("3.1", "L7: una firma que no es una imagen da error interno")
+# L7, arreglado en la entrega 7.1: una firma que no es una imagen daba error interno
 def test_una_firma_falsa_se_rechaza_con_un_mensaje(http, a):
     o = orden_de_taller(http, a, presupuesto_importe=100, estado_actual="diagnostico")
     http.application.config["PROPAGATE_EXCEPTIONS"] = False

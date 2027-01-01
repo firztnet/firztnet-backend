@@ -1,6 +1,7 @@
 import pytest
 
 from app.ip import ip_cliente
+from tests.test_fallos_conocidos import PNG
 
 REAL, FALSA = "203.0.113.7", "198.51.100.66"
 
@@ -61,7 +62,7 @@ def _presupuesto(http):
 def test_la_firma_de_un_presupuesto_no_guarda_una_ip_inventada(http, railway, cabeceras, guardada):
     token = _presupuesto(http)
     r = http.post(f"/api/propuestas/publico/{token}/responder", headers=cabeceras,
-                  json={"aceptado": True, "nombre": "Cliente", "firma": "data:image/png;base64,iVBORw0KGgo="})
+                  json={"aceptado": True, "nombre": "Cliente", "firma": PNG})
     assert r.status_code == 200, r.get_json()
     from app.models import Propuesta
     with http.application.app_context():

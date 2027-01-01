@@ -27,6 +27,8 @@ Desde `2-Central\mejoras\servidor`:
 
 - `tests/test_entorno.py`: el entorno es seguro y una copia se restaura.
 - `tests/test_base_datos.py` y `tests/test_ip.py`: la entrega 0.
+- `tests/test_imagenes.py`: qué imágenes se aceptan, y que licencias, copias, sesión y PDF siguen igual. Las claves de
+  `hecho_con_librerias_anteriores.json` son inventadas.
 - `tests/test_fallos_conocidos.py`: los fallos de la auditoría. Salen como «x» (fallo conocido). Al arreglar uno, la
   suite se pone en rojo hasta que se quita su marca `pendiente`; desde entonces vigila que no vuelva.
 

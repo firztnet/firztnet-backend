@@ -240,7 +240,11 @@ def firmar_presupuesto(token):
         firma_png = data.get("firma_png")
         if not firma_png:
             return jsonify({"error": "Falta la firma para aceptar el presupuesto"}), 400
-        nombre_archivo, _ = guardar_firma_png(firma_png, reparacion.id, "presupuesto")
+        try:
+            nombre_archivo, _ = guardar_firma_png(firma_png, reparacion.id, "presupuesto")
+        except ValueError:
+            db.session.rollback()  # el presupuesto sigue como estaba
+            return jsonify({"error": "La firma no ha llegado bien. Vuelve a dibujarla."}), 400
         firma = Firma(
             reparacion_id=reparacion.id,
             tipo="presupuesto",

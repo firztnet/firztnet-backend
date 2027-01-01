@@ -3,6 +3,7 @@ import uuid
 from flask import Blueprint, request, jsonify, send_from_directory, current_app
 from werkzeug.utils import secure_filename
 from app import db
+from app.imagenes import TIPOS, tipo_de_foto
 from app.models import FotoReparacion, Reparacion
 
 fotos_bp = Blueprint("fotos", __name__)
@@ -13,12 +14,7 @@ fotos_bp = Blueprint("fotos", __name__)
 FOTOS_DIR = os.environ.get("FOTOS_DIR", os.path.join(os.path.dirname(os.path.dirname(__file__)), "fotos_reparacion"))
 os.makedirs(FOTOS_DIR, exist_ok=True)
 
-EXTENSIONES_PERMITIDAS = {"jpg", "jpeg", "png", "webp", "heic"}
 TAMANO_MAXIMO_POR_FOTO = 10 * 1024 * 1024  # 10 MB — de sobra para una foto de móvil
-
-
-def _extension_valida(nombre):
-    return "." in nombre and nombre.rsplit(".", 1)[1].lower() in EXTENSIONES_PERMITIDAS
 
 
 def _tamano_archivo(archivo):
@@ -40,12 +36,14 @@ def subir_fotos(rep_id):
     guardadas = []
     demasiado_grandes = []
     for archivo in archivos:
-        if not archivo.filename or not _extension_valida(archivo.filename):
+        # Se mira lo que hay dentro, no el nombre: una página web llamada «foto.jpg» no entra.
+        extension = tipo_de_foto(archivo.read(16))
+        archivo.seek(0)
+        if not archivo.filename or not extension:
             continue
         if _tamano_archivo(archivo) > TAMANO_MAXIMO_POR_FOTO:
             demasiado_grandes.append(archivo.filename)
             continue
-        extension = archivo.filename.rsplit(".", 1)[1].lower()
         nombre_unico = f"{rep_id}_{uuid.uuid4().hex[:10]}.{extension}"
         archivo.save(os.path.join(FOTOS_DIR, secure_filename(nombre_unico)))
 
@@ -74,7 +72,8 @@ def listar_fotos(rep_id):
 @fotos_bp.get("/fotos/<int:foto_id>/archivo")
 def ver_foto(foto_id):
     foto = FotoReparacion.query.get_or_404(foto_id)
-    return send_from_directory(FOTOS_DIR, foto.nombre_archivo)
+    extension = foto.nombre_archivo.rsplit(".", 1)[-1].lower().replace("jpeg", "jpg")
+    return send_from_directory(FOTOS_DIR, foto.nombre_archivo, mimetype=TIPOS.get(extension, "application/octet-stream"))
 
 
 @fotos_bp.delete("/fotos/<int:foto_id>")

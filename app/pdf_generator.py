@@ -14,6 +14,7 @@ from reportlab.lib.pagesizes import A5
 from reportlab.lib.units import mm
 from reportlab.lib.colors import HexColor
 from reportlab.lib.utils import ImageReader
+from app.imagenes import firma_para_pdf
 import qrcode
 from reportlab.pdfgen import canvas
 from app.models import ConfiguracionNegocio
@@ -431,7 +432,7 @@ def generar_pdf_presupuesto(reparacion, negocio, firma_ruta=None):
         c.drawString(margen, y, "Firmado y aceptado por el cliente:")
         y -= 26 * mm
         try:
-            c.drawImage(firma_ruta, margen, y, width=60 * mm, height=22 * mm, preserveAspectRatio=True, mask="auto")
+            c.drawImage(firma_para_pdf(firma_ruta), margen, y, width=60 * mm, height=22 * mm, preserveAspectRatio=True, mask="auto")
         except Exception:
             pass
     else:
@@ -534,7 +535,7 @@ def generar_pdf_parte_trabajo(reparacion, negocio, repuestos_usados, checklist, 
         c.drawString(margen, y, "Firmado y aceptado por el cliente:")
         y -= 26 * mm
         try:
-            c.drawImage(firma_ruta, margen, y, width=60 * mm, height=22 * mm, preserveAspectRatio=True, mask="auto")
+            c.drawImage(firma_para_pdf(firma_ruta), margen, y, width=60 * mm, height=22 * mm, preserveAspectRatio=True, mask="auto")
         except Exception:
             pass
     else:

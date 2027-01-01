@@ -51,6 +51,7 @@ OBLIGATORIO = {
     ],
     "run.py": [("poner_al_dia(", "Base de datos: se pone al día al arrancar")],
     "migraciones/versiones/0001_esquema_inicial.py": [('revision = "0001"', "Base de datos: esquema de partida")],
+    "app/imagenes.py": [("formats=formatos", "Imágenes: solo se abren los formatos admitidos")],
     "app/ip.py": [("def ip_cliente(", "IP comprobada para firmas y avisos")],
     "tests/test_fallos_conocidos.py": [("def pendiente(", "Pruebas de los fallos de la auditoría")],
     "app/auth.py": [
