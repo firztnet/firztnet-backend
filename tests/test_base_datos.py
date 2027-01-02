@@ -258,3 +258,13 @@ def test_la_version_0006_se_puede_quitar_solo_si_nadie_esta_clasificado(base):
     base.sql("UPDATE locales_clientes SET clase = 'prueba'")
     with pytest.raises(RuntimeError, match="ya tiene datos"):
         base.bajar("0005")
+
+
+def test_la_version_0007_se_puede_quitar_solo_si_no_se_usa(base):
+    base.sql("INSERT INTO contratos_mantenimiento (id, cliente_id, servicio, cuota, estado) VALUES (1, 1, 'Inventado', 40, 'activo')")
+    base.bajar("0006")
+    assert not {"dia_visita", "dia_pago", "pendientes"} & set(base.columnas("contratos_mantenimiento"))
+    base.subir()
+    base.sql("UPDATE contratos_mantenimiento SET dia_visita = 7")
+    with pytest.raises(RuntimeError, match="ya tiene datos"):
+        base.bajar("0006")

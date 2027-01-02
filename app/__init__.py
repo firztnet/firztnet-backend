@@ -364,7 +364,8 @@ def _programar_vigilancia(app):
         with app.app_context():
             from app.routes.central_extra import aviso_diario_cobros, aviso_diario_copias, retirar_avisos_caducados, tarea_diaria_impagos
             from app.cobros import aviso_diario_pagos
-            for tarea in (aviso_diario_cobros, aviso_diario_pagos, tarea_diaria_impagos, aviso_diario_copias, retirar_avisos_caducados):
+            from app.mantenimientos import aviso_diario_mantenimientos
+            for tarea in (aviso_diario_cobros, aviso_diario_pagos, aviso_diario_mantenimientos, tarea_diaria_impagos, aviso_diario_copias, retirar_avisos_caducados):
                 try:
                     tarea()
                 except Exception as e:  # un aviso que falla nunca tumba el servidor

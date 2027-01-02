@@ -555,6 +555,84 @@ def generar_pdf_parte_trabajo(reparacion, negocio, repuestos_usados, checklist, 
     return buffer
 
 
+def generar_pdf_parte_visita(contrato, visita, pendientes, negocio, firma_ruta=None):
+    """Parte de una visita de mantenimiento, para el cliente: qué se hizo, qué queda y su firma.
+    Los textos largos se reparten en varias líneas y, si no caben, pasan a otra hoja."""
+    from reportlab.lib.utils import simpleSplit
+    from app.horario import a_madrid
+    buffer = io.BytesIO()
+    c = canvas.Canvas(buffer, pagesize=A5)
+    ancho, alto = A5
+    margen = 14 * mm
+    c.setTitle("Parte de mantenimiento")
+    y = 0
+
+    def hoja():
+        nonlocal y
+        _dibujar_cabecera(c, negocio, ancho, alto, margen)
+        contacto = " · ".join(filter(None, [negocio.direccion, negocio.telefono, negocio.email]))
+        c.setFillColor(GRIS_CLARO)
+        c.setFont("Helvetica", 7)
+        c.drawString(margen, 10 * mm, contacto[:100])
+        y = alto - 32 * mm
+
+    def sitio(altura):
+        if y - altura < 16 * mm:
+            c.showPage()
+            hoja()
+
+    def texto(contenido, fuente="Helvetica", tamano=9.5, color=GRIS_TEXTO, sangria=0, salto=5):
+        nonlocal y
+        for parrafo in str(contenido).splitlines() or [""]:
+            for linea in simpleSplit(parrafo, fuente, tamano, ancho - 2 * margen - sangria * mm) or [""]:
+                sitio(salto * mm)
+                c.setFillColor(color)
+                c.setFont(fuente, tamano)
+                c.drawString(margen + sangria * mm, y, linea)
+                y -= salto * mm
+
+    def apartado(titulo):
+        nonlocal y
+        y -= 3 * mm
+        sitio(12 * mm)
+        texto(titulo, "Helvetica-Bold", 9, AZUL)
+
+    hoja()
+    texto("Parte de mantenimiento", "Helvetica-Bold", 13, salto=7)
+    dia = datetime.fromisoformat(visita["fecha"]).strftime("%d/%m/%Y")
+    hora = lambda iso: a_madrid(datetime.fromisoformat(iso.replace("Z", ""))).strftime("%H:%M")  # noqa: E731
+    horario = f", de {hora(visita['inicio'])} a {hora(visita['fin'])}" if visita["inicio"] and visita["fin"] else ""
+    texto(f"Visita del {dia}{horario}", salto=6)
+    texto(contrato.cliente.nombre if contrato.cliente else "—", "Helvetica-Bold", 10.5)
+    if contrato.direccion:
+        texto(contrato.direccion, tamano=9)
+    texto(contrato.servicio, tamano=9)
+    if visita["tareas_hechas"]:
+        apartado("Trabajo realizado")
+        for t in visita["tareas_hechas"]:
+            texto(f"• {t}", sangria=1)
+    if visita["notas"]:
+        apartado("Observaciones")
+        texto(visita["notas"])
+    if pendientes:
+        apartado("Queda para la próxima visita")
+        for t in pendientes:
+            texto(f"• {t}", sangria=1)
+    y -= 4 * mm
+    if firma_ruta and os.path.exists(firma_ruta):
+        sitio(34 * mm)
+        quien = f" ({visita['nombre_firmante']})" if visita.get("nombre_firmante") else ""
+        texto(f"Firmado por el cliente{quien}:", tamano=8.5, color=GRIS_CLARO)
+        try:
+            c.drawImage(firma_para_pdf(firma_ruta), margen, y - 20 * mm, width=60 * mm, height=22 * mm, preserveAspectRatio=True, mask="auto")
+        except Exception:  # la firma dañada no impide dar el parte
+            pass
+    c.showPage()
+    c.save()
+    buffer.seek(0)
+    return buffer
+
+
 def generar_pdf_etiqueta_qr(reparacion, negocio, frontend_url):
     """Etiqueta pequeña con un QR que lleva directo a la página pública
     de seguimiento de esta reparación en concreto — para imprimir y

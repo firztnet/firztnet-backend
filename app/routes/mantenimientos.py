@@ -9,35 +9,24 @@
 El mes en curso de los contratos activos se crea solo la primera vez que se consulta."""
 import json
 import os
-from datetime import datetime, date
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, send_file
 
-from app import db
+from app import db, mantenimientos as reglas
 from app.models import (
     Cliente, Reparacion, MovimientoFinanciero, Factura, ContratoMantenimiento,
     VisitaMantenimiento, ESTADOS_CONTRATO,
 )
 from app.horario import hoy_madrid
+from app.mantenimientos import nombre_periodo, periodo_de
+from app.cuotas import tramo_de
 from app.secretos import guardar_wifi
 
 mantenimientos_bp = Blueprint("mantenimientos", __name__)
 
-MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
-         "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
-
-
 # -------------------- utilidades --------------------
-
-def _periodo_de(fecha):
-    return f"{fecha.year}-{fecha.month:02d}"
-
-
-def nombre_periodo(periodo):
-    anio, mes = periodo.split("-")
-    return f"{MESES[int(mes) - 1]} {anio}"
-
 
 def _texto(data, campo, maximo):
     valor = (data.get(campo) or "").strip()
@@ -54,6 +43,19 @@ def _leer_cuota(valor):
     if not cuota.is_finite() or cuota < 0 or cuota > 100000:
         raise ValueError("La cuota tiene que ser 0 o más")
     return cuota.quantize(Decimal("0.01"))
+
+
+def _leer_dia(valor, que):
+    """Día del mes, del 1 al 28 para que exista en todos. Vacío = sin día fijo."""
+    if valor in (None, ""):
+        return None
+    try:
+        dia = int(str(valor).strip())
+    except ValueError:
+        dia = 0
+    if not 1 <= dia <= 28:
+        raise ValueError(f"El {que} tiene que ser del 1 al 28")
+    return dia
 
 
 def _cobros_del_mes(mes):
@@ -108,6 +110,7 @@ def _resumen_mes(contrato, mes, con_detalle=False):
         "cuota": round(cuota, 2),
         "cobrado": round(cobrado, 2),
         "cuota_pagada": cuota <= 0 or cobrado >= cuota - 0.005,
+        "tramo": tramo_de(reglas.vence_cuota(contrato, mes.periodo), hoy_madrid()) if cuota > 0 and cobrado < cuota - 0.005 else None,
         "tiene_factura": Factura.query.filter_by(reparacion_id=mes.id).first() is not None,
     }
     if con_detalle:
@@ -119,13 +122,15 @@ def _resumen_mes(contrato, mes, con_detalle=False):
 def _contrato_completo(contrato):
     meses = Reparacion.query.filter_by(contrato_id=contrato.id).order_by(Reparacion.periodo.desc()).all()
     datos = contrato.to_dict()
+    datos["pendientes"] = reglas.pendientes(contrato)
+    datos["deuda"] = reglas.deuda(contrato, hoy_madrid(), meses)
     datos["meses"] = [_resumen_mes(contrato, m, con_detalle=True) for m in meses]
     return datos
 
 
 def _asegurar_mes_actual(contrato):
     if contrato.estado == "activo":
-        return asegurar_mes(contrato, _periodo_de(hoy_madrid()))
+        return asegurar_mes(contrato, periodo_de(hoy_madrid()))
     return None
 
 
@@ -139,21 +144,24 @@ def listar_contratos():
         _asegurar_mes_actual(c)
     db.session.commit()
 
-    periodo_actual = _periodo_de(hoy_madrid())
+    hoy = hoy_madrid()
+    anterior = periodo_de(hoy.replace(day=1) - timedelta(days=1))
     resultado = []
     for c in contratos:
         datos = c.to_dict()
-        mes = Reparacion.query.filter_by(contrato_id=c.id, periodo=periodo_actual).first()
+        mes = Reparacion.query.filter_by(contrato_id=c.id, periodo=periodo_de(hoy)).first()
+        visitas = reglas.visitas_de(c)
+        ultima = next((v for v in reversed(visitas) if v.fecha <= hoy and reglas.con_trabajo(v)), None)
+        proxima = next((v for v in visitas if v.fecha > hoy and not reglas.con_trabajo(v)), None)
         datos["mes_actual"] = _resumen_mes(c, mes) if mes else None
-        visitas_c = (
-            VisitaMantenimiento.query.join(Reparacion, VisitaMantenimiento.reparacion_id == Reparacion.id)
-            .filter(Reparacion.contrato_id == c.id)
-        )
-        hoy = hoy_madrid()
-        ultima = visitas_c.filter(VisitaMantenimiento.fecha <= hoy).order_by(VisitaMantenimiento.fecha.desc()).first()
-        proxima = visitas_c.filter(VisitaMantenimiento.fecha > hoy, VisitaMantenimiento.fin.is_(None)).order_by(VisitaMantenimiento.fecha).first()
         datos["ultima_visita"] = ultima.fecha.isoformat() if ultima else None
         datos["proxima_visita"] = proxima.fecha.isoformat() if proxima else None
+        datos["visita_mes"] = reglas.visita_del_mes(c, [v for v in visitas if mes and v.reparacion_id == mes.id], hoy)
+        datos["falto_mes_pasado"] = bool(
+            c.estado == "activo" and c.fecha_inicio and periodo_de(c.fecha_inicio) < anterior
+            and not any(periodo_de(v.fecha) == anterior and reglas.con_trabajo(v) for v in visitas))
+        datos["deuda"] = reglas.deuda(c, hoy)
+        datos["pendientes"] = reglas.pendientes(c)
         resultado.append(datos)
     return jsonify(resultado)
 
@@ -179,6 +187,8 @@ def crear_contrato():
             cuota=cuota,
             estado=data.get("estado") if data.get("estado") in ESTADOS_CONTRATO else "activo",
             fecha_inicio=hoy_madrid(),
+            dia_visita=_leer_dia(data.get("dia_visita"), "día de visita"),
+            dia_pago=_leer_dia(data.get("dia_pago"), "día de pago"),
         )
         guardar_wifi(contrato, data)
     except ValueError as e:
@@ -209,7 +219,7 @@ def crear_contrato():
             ultimo_cobro = MovimientoFinanciero.query.filter_by(reparacion_id=orden.id, tipo="ingreso").order_by(MovimientoFinanciero.fecha.desc()).first()
             from app.horario import a_madrid
             referencia = a_madrid(ultimo_cobro.fecha) if ultimo_cobro and ultimo_cobro.fecha else (orden.fecha_recepcion or datetime.utcnow())
-            periodo = _periodo_de(referencia)
+            periodo = periodo_de(referencia)
         if Reparacion.query.filter_by(contrato_id=contrato.id, periodo=periodo).first():
             db.session.rollback()
             return jsonify({"error": "Ya hay un mes así en el contrato"}), 400
@@ -254,12 +264,19 @@ def editar_contrato(contrato_id):
         for campo, maximo in (("direccion", 200), ("wifi_ssid", 80), ("tareas", 5000), ("notas", 5000)):
             if campo in data:
                 setattr(contrato, campo, _texto(data, campo, maximo))
+        for campo, que in (("dia_visita", "día de visita"), ("dia_pago", "día de pago")):
+            if campo in data:
+                setattr(contrato, campo, _leer_dia(data[campo], que))
+        if data.get("pendiente_nuevo"):
+            reglas.apuntar_pendiente(contrato, data["pendiente_nuevo"], hoy_madrid())
+        if data.get("pendiente_quitar"):
+            reglas.quitar_pendiente(contrato, str(data["pendiente_quitar"]))
         guardar_wifi(contrato, data)
         if "cuota" in data:
             contrato.cuota = _leer_cuota(data["cuota"])
             # La cuota nueva vale para el mes en curso y los siguientes que aún no tengan cobros;
             # los meses pasados se quedan con la cuota que tenían.
-            actual = _periodo_de(hoy_madrid())
+            actual = periodo_de(hoy_madrid())
             for mes in Reparacion.query.filter(Reparacion.contrato_id == contrato.id, Reparacion.periodo >= actual).all():
                 if not _cobros_del_mes(mes):  # sin cobros válidos (los anulados no cuentan)
                     mes.cuota_mes = contrato.cuota
@@ -317,11 +334,39 @@ def crear_visita(contrato_id):
         fecha = date.fromisoformat(data["fecha"]) if data.get("fecha") else hoy_madrid()
     except ValueError:
         return jsonify({"error": "La fecha no es válida"}), 400
-    mes = asegurar_mes(contrato, _periodo_de(fecha))
+    if contrato.estado == "baja":
+        return jsonify({"error": "Este contrato está dado de baja. Cámbialo a «Activo» para apuntar visitas."}), 409
+    mes = asegurar_mes(contrato, periodo_de(fecha))
+    # Pulsar dos veces no crea dos visitas: si ese día ya hay una sin empezar, es esa
+    visita = next((v for v in VisitaMantenimiento.query.filter_by(reparacion_id=mes.id, fecha=fecha).all() if not reglas.con_trabajo(v)), None)
+    if visita:
+        db.session.commit()
+        return jsonify(visita.to_dict())
     visita = VisitaMantenimiento(reparacion_id=mes.id, fecha=fecha, tareas_hechas="[]")
     db.session.add(visita)
     db.session.commit()
     return jsonify(visita.to_dict()), 201
+
+
+def _contrato_de(visita):
+    return ContratoMantenimiento.query.get(Reparacion.query.get(visita.reparacion_id).contrato_id)
+
+
+@mantenimientos_bp.get("/visitas/<int:visita_id>/parte")
+def parte_visita(visita_id):
+    """El parte de la visita en PDF, para el cliente. Se genera en el momento."""
+    from app.firmas import ruta_completa
+    from app.models import ConfiguracionNegocio
+    from app.pdf_generator import generar_pdf_parte_visita
+    visita = VisitaMantenimiento.query.get_or_404(visita_id)
+    contrato = _contrato_de(visita)
+    # Lo pendiente es de hoy: en el parte de una visita antigua no pinta nada
+    es_la_ultima = not any(reglas.con_trabajo(v) and v.fecha > visita.fecha for v in reglas.visitas_de(contrato))
+    buffer = generar_pdf_parte_visita(
+        contrato, visita.to_dict(), [p["texto"] for p in reglas.pendientes(contrato)] if es_la_ultima else [],
+        ConfiguracionNegocio.query.first() or ConfiguracionNegocio(),
+        ruta_completa(visita.firma_archivo) if visita.firma_archivo else None)
+    return send_file(buffer, mimetype="application/pdf", download_name=f"Parte-{visita.fecha.isoformat()}.pdf")
 
 
 @mantenimientos_bp.patch("/visitas/<int:visita_id>")
@@ -338,7 +383,13 @@ def editar_visita(visita_id):
         visita.fin = ahora
     if "tareas_hechas" in data:
         lista = data["tareas_hechas"] if isinstance(data["tareas_hechas"], list) else []
-        visita.tareas_hechas = json.dumps([str(t)[:200] for t in lista][:100], ensure_ascii=False)
+        lista = [str(t)[:200] for t in lista][:100]
+        try:
+            reglas.repasar_pendientes(_contrato_de(visita), visita.to_dict()["tareas_hechas"], lista, hoy_madrid())
+        except ValueError as e:
+            db.session.rollback()
+            return jsonify({"error": str(e)}), 400
+        visita.tareas_hechas = json.dumps(lista, ensure_ascii=False)
     if "notas" in data:
         notas = (data["notas"] or "").strip()
         if len(notas) > 5000:
@@ -350,9 +401,9 @@ def editar_visita(visita_id):
         except ValueError:
             return jsonify({"error": "La fecha no es válida"}), 400
         mes_actual = Reparacion.query.get(visita.reparacion_id)
-        if _periodo_de(nueva) != mes_actual.periodo:
+        if periodo_de(nueva) != mes_actual.periodo:
             contrato = ContratoMantenimiento.query.get(mes_actual.contrato_id)
-            visita.reparacion_id = asegurar_mes(contrato, _periodo_de(nueva)).id
+            visita.reparacion_id = asegurar_mes(contrato, periodo_de(nueva)).id
         visita.fecha = nueva
     db.session.commit()
     return jsonify(visita.to_dict())

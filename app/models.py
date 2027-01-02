@@ -891,6 +891,9 @@ class ContratoMantenimiento(db.Model):
     baja_en = db.Column(db.DateTime)
     notas = db.Column(db.Text)
     creado_en = db.Column(db.DateTime, default=datetime.utcnow)
+    dia_visita = db.Column(db.Integer)  # día del mes en que suele ir (1-28); vacío = lo decide cada mes
+    dia_pago = db.Column(db.Integer)  # día desde el que se paga la cuota (1-28); vacío = el 1
+    pendientes = db.Column(db.Text)  # JSON: [{texto, desde}] para la próxima visita (ver app/mantenimientos.py)
 
     cliente = db.relationship("Cliente")
 
@@ -910,6 +913,8 @@ class ContratoMantenimiento(db.Model):
             "estado": self.estado,
             "fecha_inicio": self.fecha_inicio.isoformat() if self.fecha_inicio else None,
             "notas": self.notas,
+            "dia_visita": self.dia_visita,
+            "dia_pago": self.dia_pago,
         }
 
 

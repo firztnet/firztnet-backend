@@ -220,6 +220,7 @@ def olvidar_cliente(cliente_id):
         contrato.wifi_ssid = None
         contrato.wifi_password = None
         contrato.notas = None
+        contrato.pendientes = None
         contrato.estado = "baja"
     ids_meses = [r.id for r in cliente.reparaciones if r.contrato_id]
     if ids_meses:

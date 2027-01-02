@@ -814,10 +814,23 @@ def clientes_taller():
     contratos = {}
     for k in ContratoMantenimiento.query.filter_by(estado="activo").all():
         contratos.setdefault(k.cliente_id, f"{k.servicio} · {float(k.cuota or 0):.0f} €/mes")
+    # Lo que deben de sus cuotas de mantenimiento, también de meses anteriores o de un contrato ya de baja
+    from app.horario import hoy_madrid
+    from app.mantenimientos import deuda
+    debe_mant = {}
+    for k in ContratoMantenimiento.query.all():
+        d = deuda(k, hoy_madrid())
+        if d["cuotas"]:
+            debe_mant.setdefault(k.cliente_id, []).append(d)
     salida = []
     for c in clientes:
         reps = sorted(reps_de.get(c.id, []), key=lambda r: r.fecha_recepcion or hoy, reverse=True)
         estado, detalle, pendiente = _estado_cliente_taller(c, reps, cobrado, contratos, hoy)
+        deudas = debe_mant.get(c.id, [])
+        pendiente = round(pendiente + sum(d["importe"] for d in deudas), 2)
+        if estado in ("mant", "garantia", "corriente", "inactivo") and any(d["tramo"] in ("retraso", "vencido") for d in deudas):
+            n = sum(d["cuotas"] for d in deudas)
+            estado, detalle = "cobrar", f"Mantenimiento · {n} cuota{'s' if n > 1 else ''} sin cobrar"
         salida.append({
             "id": c.id, "codigo": c.codigo, "nombre": c.nombre, "telefono": c.telefono, "email": c.email,
             "estado": estado, "detalle": detalle, "pendiente": pendiente,
