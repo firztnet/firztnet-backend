@@ -15,7 +15,7 @@ from datetime import datetime
 
 from flask import Blueprint, jsonify, request
 
-from app import db, limiter
+from app import cuotas, db, limiter
 from app.horario import hoy_madrid
 from app.models import PeticionAyuda
 
@@ -418,6 +418,7 @@ def _ficha(l, peticiones=None, completa=False):
         "cuota_base_cents": cuota_base(l), "extras_mes_cents": extras_mensuales(l),
         "modulos": _modulos_ficha(l),
         "cobro": _cobro_ficha(l),
+        **cuotas.resumen_cuota(l),
     }
     visitas = _json(getattr(l, "visitas_json", None), [])
     if visitas:
@@ -442,7 +443,7 @@ def _peticiones_de(local):
 
 def _avisar_fin_de_prueba(l, sistema):
     """Te avisa por Telegram una sola vez cuando a una prueba le quedan 3 días o menos."""
-    if l.estado != "prueba" or l.dias is None or l.dias > 3 or not l.prueba_hasta or l.aviso_prueba == l.prueba_hasta:
+    if cuotas.de_prueba(l) or l.estado != "prueba" or l.dias is None or l.dias > 3 or not l.prueba_hasta or l.aviso_prueba == l.prueba_hasta:
         return
     from app.notificaciones import enviar_telegram
     cuando = "hoy" if l.dias == 0 else "mañana" if l.dias == 1 else f"en {l.dias} días"
@@ -674,6 +675,81 @@ def notas_cliente_sistema(local_id):
     return jsonify(_ficha(l, _peticiones_de(l), completa=True))
 
 
+# ---------- Clientes reales o de prueba, y su día de pago (las reglas: app/cuotas.py) ----------
+
+def _cobros_de(l):
+    """Lo que consta que ha pagado (para avisarte si vas a marcarlo como de prueba)."""
+    from app.models import Venta
+    return Venta.query.filter(Venta.local_id == l.id, Venta.cobrado.is_(True), Venta.anulada_en.is_(None)).all()
+
+
+@central_bp.post("/clientes/clase")
+@limiter.limit("60 per minute")
+def clasificar_clientes():
+    """{"clases": {"12": "real", "15": "prueba"}, "confirmados": [15]}. Uno o muchos. Quien ya te ha pagado no pasa a
+    «de prueba» sin que lo confirmes: se devuelve en «por_confirmar» y los demás se guardan."""
+    from app.models import LocalCliente
+    data = request.get_json(silent=True) or {}
+    clases, confirmados = data.get("clases"), data.get("confirmados") or []
+    if not isinstance(clases, dict) or not clases or len(clases) > 2000 or not isinstance(confirmados, list):
+        return jsonify({"error": "Elige al menos un cliente"}), 400
+    if any(c not in cuotas.CLASES or not str(i).isdigit() for i, c in clases.items()):
+        return jsonify({"error": "Cada cliente tiene que ser «real» o «prueba»"}), 400
+    guardados, por_confirmar, mueve = [], [], False
+    for i, clase in clases.items():
+        l = db.session.get(LocalCliente, int(i))
+        if not l or l.clase == clase:
+            continue
+        if clase == "prueba" and l.id not in confirmados:
+            pagos = _cobros_de(l)
+            if pagos:
+                por_confirmar.append({"id": l.id, "nombre": l.nombre, "sistema": l.sistema, "pagos": len(pagos),
+                                      "total_cents": sum(int(round(float(v.importe or 0) * 100)) for v in pagos)})
+                continue
+        if "prueba" in (clase, l.clase) and l.estado in ("activo", "prueba"):
+            mueve = True  # entra o sale de las cifras: desde hoy no se comparan con las de antes
+        l.clase = clase
+        guardados.append(l.id)
+    db.session.flush()
+    foto = _foto_del_dia()
+    if mueve:
+        foto.corte = True
+    db.session.commit()
+    return jsonify({"ok": True, "guardados": guardados, "por_confirmar": por_confirmar})
+
+
+@central_bp.route("/clientes/<int:local_id>/dia-pago", methods=["PUT", "PATCH"])
+@limiter.limit("60 per minute")
+def cambiar_dia_pago(local_id):
+    """Su día de pago. En el Punto de venta mueve la fecha (nunca hacia atrás: no pierde días pagados), y antes te dice
+    cuántos días son y cuánto valen. En los demás sistemas se apunta: la fecha la pone su panel."""
+    from app.models import LocalCliente, PosTienda
+    l = LocalCliente.query.get_or_404(local_id)
+    data = request.get_json(silent=True) or {}
+    dia = data.get("dia")
+    if isinstance(dia, bool) or not isinstance(dia, int) or not 1 <= dia <= 28:
+        return jsonify({"error": "El día de pago va del 1 al 28, para que exista todos los meses"}), 400
+    t = PosTienda.query.filter_by(slug=l.slug).first() if l.sistema == "pos" else None
+    if t and t.modo == "cuota" and t.pagado_hasta and t.pagado_hasta.day != dia:
+        hoy, antes = hoy_madrid(), t.pagado_hasta
+        if antes <= hoy:
+            return jsonify({"error": "Tiene una cuota sin pagar: cóbrala antes de cambiarle el día"}), 409
+        nueva = cuotas.ancla(dia, antes)
+        nueva = nueva if nueva >= antes else cuotas.sumar_meses(nueva, 1)
+        dias = (nueva - antes).days
+        del_mes = (nueva - cuotas.sumar_meses(nueva, -1)).days
+        valen = round((t.cuota_cents or 0) * dias / del_mes)
+        if data.get("confirmar") is not True:
+            return jsonify({"requiere_confirmacion": True, "antes": antes.isoformat(), "nueva": nueva.isoformat(), "dias": dias, "importe_cents": valen,
+                            "error": f"Su próxima cuota pasa del {antes.strftime('%d/%m/%Y')} al {nueva.strftime('%d/%m/%Y')}"}), 409
+        from app.routes.pos import sincronizar_ficha
+        t.pagado_hasta = nueva
+        sincronizar_ficha(t)
+    l.dia_pago = dia
+    db.session.commit()
+    return jsonify(_ficha(l, _peticiones_de(l), completa=True))
+
+
 # ---------- Fase 4: informe mensual de visitas de la web de cada cliente ----------
 
 NOMBRE_ORIGEN = {
@@ -807,22 +883,26 @@ def _foto_del_dia():
     """Guarda (o actualiza) la foto de hoy: ingresos fijos al mes, clientes que pagan y en prueba."""
     from datetime import date
     from app.models import LocalCliente, ResumenDiario
-    locales = LocalCliente.query.all()
+    locales = [l for l in LocalCliente.query.all() if not cuotas.de_prueba(l)]
     pagando = [l for l in locales if l.estado == "activo"]
     foto = ResumenDiario.query.filter_by(fecha=hoy_madrid()).first() or ResumenDiario(fecha=hoy_madrid())
     foto.ingresos_mes_cents = sum(ingreso_mensual(l) for l in pagando)
     foto.clientes_pagando = len(pagando)
     foto.clientes_prueba = sum(1 for l in locales if l.estado == "prueba")
     db.session.add(foto)
+    return foto
 
 
 @central_bp.get("/cuadro")
 def cuadro_de_mando():
     from datetime import date, timedelta
-    from app.models import EventoCliente, LocalCliente, ResumenDiario, SistemaVigilado
+    from app.models import EventoCliente, LocalCliente, ResumenDiario, SistemaVigilado, Venta
     hoy = hoy_madrid()
     inicio_mes = datetime(hoy.year, hoy.month, 1)
-    locales = LocalCliente.query.all()
+    todos = LocalCliente.query.all()
+    inventados = [l for l in todos if cuotas.de_prueba(l)]
+    fuera = [l.id for l in inventados]  # los clientes de prueba no cuentan en nada de lo que sigue
+    locales = [l for l in todos if l.id not in fuera]
     vivos = [l for l in locales if l.estado != "baja"]
     pagando = [l for l in vivos if l.estado == "activo"]
     en_prueba = [l for l in vivos if l.estado == "prueba"]
@@ -831,14 +911,16 @@ def cuadro_de_mando():
     # Comparación con hace 30 días (la foto más cercana)
     foto_antes = (ResumenDiario.query.filter(ResumenDiario.fecha <= hoy - timedelta(days=30))
                   .order_by(ResumenDiario.fecha.desc()).first())
+    if foto_antes and ResumenDiario.query.filter(ResumenDiario.fecha > foto_antes.fecha, ResumenDiario.corte.is_(True)).first():
+        foto_antes = None  # entre medias se reclasificaron clientes: la diferencia no sería real
     historia = ResumenDiario.query.filter(ResumenDiario.fecha >= hoy - timedelta(days=365)).order_by(ResumenDiario.fecha).all()
 
     def eventos_desde(tipo, desde):
-        return EventoCliente.query.filter(EventoCliente.tipo == tipo, EventoCliente.fecha >= desde).count()
+        return EventoCliente.query.filter(EventoCliente.tipo == tipo, EventoCliente.fecha >= desde, EventoCliente.local_id.notin_(fuera)).count()
 
     # Conversión de pruebas en los últimos 90 días: pasaron a activo / (pasaron a activo + terminaron sin pagar)
     hace90 = datetime.utcnow() - timedelta(days=90)
-    convertidas = EventoCliente.query.filter(EventoCliente.tipo == "activo", EventoCliente.antes.in_(["prueba", "prueba_vencida"]), EventoCliente.fecha >= hace90).count()
+    convertidas = EventoCliente.query.filter(EventoCliente.tipo == "activo", EventoCliente.antes.in_(["prueba", "prueba_vencida"]), EventoCliente.fecha >= hace90, EventoCliente.local_id.notin_(fuera)).count()
     perdidas = eventos_desde("prueba_vencida", hace90)
     conversion = round(convertidas * 100 / (convertidas + perdidas)) if (convertidas + perdidas) else None
 
@@ -859,7 +941,7 @@ def cuadro_de_mando():
         if l.estado == "prueba" and l.dias is not None and 0 <= l.dias <= 14:
             proximos.append({"id": l.id, "nombre": l.nombre, "sistema": l.sistema, "tipo": "prueba", "dias": l.dias, "fecha": l.prueba_hasta, "telefono": l.contacto_telefono})
         elif l.estado == "activo" and l.renueva and l.dias is not None and l.dias <= 14:
-            proximos.append({"id": l.id, "nombre": l.nombre, "sistema": l.sistema, "tipo": "vencida" if l.renovacion_vencida or l.dias < 0 else "renovacion",
+            proximos.append({"id": l.id, "nombre": l.nombre, "sistema": l.sistema, "tipo": {"vencido": "vencida", "plazo": "plazo", "retraso": "retraso"}.get(cuotas.tramo(l, hoy), "renovacion"),
                              "dias": l.dias, "fecha": l.renueva, "telefono": l.contacto_telefono, "importe_cents": cuota_de_cobro(l)})
     proximos.sort(key=lambda p: p["dias"])
 
@@ -872,7 +954,7 @@ def cuadro_de_mando():
     nombres = {l.id: (l.nombre, l.sistema) for l in locales}
     recientes = [{"tipo": e.tipo, "antes": e.antes, "fecha": e.fecha.isoformat() + "Z", "nombre": nombres.get(e.local_id, ("?", ""))[0],
                   "sistema": nombres.get(e.local_id, ("", ""))[1]}
-                 for e in EventoCliente.query.order_by(EventoCliente.fecha.desc()).limit(12).all()]
+                 for e in EventoCliente.query.filter(EventoCliente.local_id.notin_(fuera)).order_by(EventoCliente.fecha.desc()).limit(12).all()]
 
     visitas_mes = 0
     for l in vivos:
@@ -880,7 +962,12 @@ def cuadro_de_mando():
             if str(v.get("date", "")).startswith(hoy.strftime("%Y-%m")):
                 visitas_mes += int(v.get("visits") or 0)
 
+    cobrado = Venta.query.filter(Venta.tipo == "sistema", Venta.cobrado.is_(True), Venta.anulada_en.is_(None), Venta.fecha >= hoy.replace(day=1)).all()
     return jsonify({
+        **cuotas.cifras(locales, hoy),
+        "cobrado_mes_cents": sum(int(round(float(v.importe or 0) * 100)) for v in cobrado),
+        "de_prueba": sum(1 for l in inventados if l.estado != "baja"),
+        "sin_clasificar": sum(1 for l in vivos if l.clase not in cuotas.CLASES),
         "ingresos_mes_cents": ingresos,
         "ingresos_hace_30_cents": foto_antes.ingresos_mes_cents if foto_antes else None,
         "ingresos_anual_cents": ingresos * 12,
@@ -892,7 +979,7 @@ def cuadro_de_mando():
         "prueba_con_cuota": sum(1 for l in en_prueba if ingreso_mensual(l) > 0),
         "pruebas_7_dias": sum(1 for l in en_prueba if l.dias is not None and l.dias <= 7),
         "sin_cuota": sum(1 for l in pagando if ingreso_mensual(l) == 0),
-        "renovaciones_vencidas": sum(1 for l in pagando if l.renovacion_vencida),
+        "renovaciones_vencidas": sum(1 for l in pagando if cuotas.tramo(l, hoy) == "vencido"),
         "altas_mes": sum(1 for l in locales if (l.alta or "") >= inicio_mes.strftime("%Y-%m-%d")),
         "bajas_mes": eventos_desde("baja", inicio_mes),
         "conversion_pct": conversion,
@@ -904,7 +991,7 @@ def cuadro_de_mando():
         "en_riesgo": len(__import__("app.routes.central_extra", fromlist=["clientes_en_riesgo"]).clientes_en_riesgo()),
         "copias_mal": sum(1 for c in __import__("app.routes.central_extra", fromlist=["estado_copias"]).estado_copias() if c["estado"] in ("atrasada", "sin_copias")),
         "por_sistema": sorted(por_sistema.values(), key=lambda s: (-s["ingresos_mes_cents"], -s["clientes"])),
-        "historia": [{"fecha": h.fecha.isoformat(), "ingresos_mes_cents": h.ingresos_mes_cents, "pagando": h.clientes_pagando, "prueba": h.clientes_prueba} for h in historia],
+        "historia": [{"fecha": h.fecha.isoformat(), "ingresos_mes_cents": h.ingresos_mes_cents, "pagando": h.clientes_pagando, "prueba": h.clientes_prueba, "corte": bool(h.corte)} for h in historia],
         "proximos": proximos[:15],
         "recientes": recientes,
     })

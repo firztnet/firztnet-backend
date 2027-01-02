@@ -362,9 +362,9 @@ def test_ocho_pagos_distintos_de_tienda_a_la_vez_no_pierden_ninguno(http, a, mon
     t = tienda(http, a)
     http.post(f"/api/central/pos/tiendas/{t}/pago", json={"meses": 1, "importe": 20}, headers=a)
     antes = pagado(http, t)
-    from app.routes import pos
-    sumar = pos._sumar_meses
-    monkeypatch.setattr(pos, "_sumar_meses", lambda d, n: (time.sleep(0.05), sumar(d, n))[1])  # entre leer y guardar
+    from app import cuotas
+    sumar = cuotas.sumar_meses
+    monkeypatch.setattr(cuotas, "sumar_meses", lambda d, n: (time.sleep(0.05), sumar(d, n))[1])  # entre leer y guardar
 
     def uno(n):
         http.application.test_client().post(f"/api/central/pos/tiendas/{t}/pago", json={"meses": 1, "importe": 20, "id_operacion": f"OP-TIENDA-{n}"}, headers=a)
@@ -394,7 +394,7 @@ def test_tienda_de_pago_unico_queda_sin_aplicar_y_no_se_bloquea(http, a):
             pos.licencia_de(db.session.get(PosTienda, t), "123456")
         finally:
             pos._firmar = firmar
-        assert base64 and [v["hasta"] for v in visto] == [(hoy_madrid() + timedelta(days=15)).isoformat(), (hoy_madrid() - timedelta(days=40)).isoformat()]
+        assert base64 and [v["hasta"] for v in visto] == [(hoy_madrid() + timedelta(days=15)).isoformat(), (hoy_madrid() - timedelta(days=31)).isoformat()]  # 40 días atrás + los 9 de margen mínimo
 
 
 # ---------- Pagos pendientes de antes ----------

@@ -104,6 +104,8 @@ def preparar(mes=None):
     mes = mes or mes_anterior()
     preparados = 0
     for l in LocalCliente.query.filter(LocalCliente.estado.in_(["prueba", "activo"])).all():
+        if l.clase == "prueba":  # cliente inventado: no se le escribe
+            continue
         if not l.contacto_email or not l.direccion_web:
             continue
         inf = _informe(l, mes)

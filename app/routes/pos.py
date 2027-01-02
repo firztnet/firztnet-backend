@@ -13,7 +13,6 @@ Licencias: Central las firma con su clave privada (POS_CLAVE_PRIVADA, Ed25519).
 El POS solo tiene la clave pública: puede comprobarlas, pero nunca fabricarlas.
 """
 import base64
-import calendar
 import hashlib
 import hmac
 import json
@@ -25,7 +24,7 @@ from datetime import date, datetime, timedelta
 
 from flask import Blueprint, jsonify, request, send_file
 
-from app import db, limiter
+from app import cuotas, db, limiter
 from app.horario import hoy_madrid
 from app.models import LocalCliente, PosEquipo, PosPrueba, PosTienda, PosVersion, Venta
 
@@ -67,10 +66,16 @@ def _huella(texto):
     return hashlib.sha256((texto or "").encode("utf-8")).hexdigest()
 
 
-def _sumar_meses(d, meses):
-    mes = d.month - 1 + meses
-    anio, mes = d.year + mes // 12, mes % 12 + 1
-    return date(anio, mes, min(d.day, calendar.monthrange(anio, mes)[1]))
+def _gracia(t):
+    """Días que sigue funcionando tras tocarle pagar. Como mínimo hasta el día 10: nadie se bloquea estando en margen."""
+    return max(cuotas.DIAS_VENCIDO - 1, t.dias_gracia or 0)
+
+
+def adelantar_tienda(t, l, num_cuotas, hoy, desde=None, dia=None):
+    """La fecha que le queda tras pagar (app/cuotas.py). En el primer pago se queda con su día de pago."""
+    if not t.pagado_hasta and desde == "dia_pago":
+        l.dia_pago = dia or l.dia_pago or 1
+    return cuotas.avanzar(t.pagado_hasta, num_cuotas, hoy, desde, l.dia_pago)
 
 
 def _slug(nombre):
@@ -143,7 +148,7 @@ def licencia_de(t, machine_id, manual=False):
     elif t.modo == "unico":
         tipo, hasta = "unico", None
     else:
-        tipo, hasta = "cuota", (t.pagado_hasta or hoy) + timedelta(days=t.dias_gracia or 0)
+        tipo, hasta = "cuota", (t.pagado_hasta or hoy) + timedelta(days=_gracia(t))
         from app.cobros import DIAS_PROTECCION, proteger
         if t.slug in proteger("pos", hoy):  # tiene un pago cobrado sin aplicar: no se bloquea mientras lo resuelves
             hasta = max(hasta, hoy + timedelta(days=DIAS_PROTECCION))
@@ -374,8 +379,9 @@ def parte():
     if oferta:
         respuesta["actualizacion"] = oferta
     if t.estado == "activa" and t.modo == "cuota" and t.pagado_hasta and t.pagado_hasta < hoy_madrid():
-        limite = t.pagado_hasta + timedelta(days=t.dias_gracia or 0)
-        respuesta["aviso"] = f"Tu cuota está pendiente. El programa seguirá funcionando hasta el {limite.strftime('%d/%m/%Y')}."
+        limite, plazo = t.pagado_hasta + timedelta(days=_gracia(t)), t.pagado_hasta + timedelta(days=cuotas.DIAS_PLAZO - 1)
+        respuesta["aviso"] = (f"Ya puedes pagar la cuota de este mes, hasta el {plazo.strftime('%d/%m/%Y')}." if hoy_madrid() <= plazo else
+                              f"Tu cuota está pendiente. El programa seguirá funcionando hasta el {limite.strftime('%d/%m/%Y')}.")
     return jsonify(respuesta)
 
 
@@ -850,14 +856,18 @@ def _carpeta_copias(e):
 def _tienda_dict(t, completa=False):
     equipos = t.equipos.order_by(PosEquipo.id).all()
     hoy = hoy_madrid()
+    ficha = LocalCliente.query.filter_by(sistema="pos", slug=t.slug).first()
     d = {
+        "clase": ficha.clase if ficha else None,
         "id": t.id, "slug": t.slug, "nombre": t.nombre, "nif": t.nif, "estado": t.estado, "modo": t.modo,
         "cuota": (t.cuota_cents or 0) / 100, "pagado_hasta": t.pagado_hasta.isoformat() if t.pagado_hasta else None,
         "prueba_hasta": t.prueba_hasta.isoformat() if t.prueba_hasta else None,
-        "dias_gracia": t.dias_gracia, "dias_sin_conexion": t.dias_sin_conexion, "max_equipos": t.max_equipos,
+        "dias_gracia": _gracia(t), "dias_sin_conexion": t.dias_sin_conexion, "max_equipos": t.max_equipos,
         "contacto_nombre": t.contacto_nombre, "contacto_telefono": t.contacto_telefono, "contacto_email": t.contacto_email,
         "notas": t.notas, "codigo_pista": t.codigo_pista, "codigo_guardado": bool(t.codigo_cifrado), "creado": t.creado.isoformat() + "Z" if t.creado else None,
-        "impago": bool(t.modo == "cuota" and t.estado == "activa" and t.pagado_hasta and t.pagado_hasta < hoy),
+        "impago": bool(t.modo == "cuota" and t.estado == "activa" and t.pagado_hasta and cuotas.tramo_de(t.pagado_hasta, hoy) == "vencido"),
+        "tramo": cuotas.tramo_de(t.pagado_hasta, hoy) if t.modo == "cuota" and t.estado == "activa" and t.pagado_hasta else None,
+        "primer_pago": cuotas.primer_pago(t.cuota_cents, (ficha.dia_pago if ficha else None) or 1, hoy) if t.modo == "cuota" and not t.pagado_hasta and t.cuota_cents else None,
         "equipos": [],
     }
     for e in equipos:
@@ -900,7 +910,7 @@ def _leer_tienda(t, data):
             t.cuota_cents = int(round(float(str(data["cuota"] or 0).replace(",", ".")) * 100))
         except ValueError:
             raise ValueError("Importe no válido")
-    for campo, minimo, maximo in (("dias_gracia", 0, 60), ("dias_sin_conexion", 3, 90), ("max_equipos", 1, 20)):
+    for campo, minimo, maximo in (("dias_gracia", cuotas.DIAS_VENCIDO - 1, 60), ("dias_sin_conexion", 3, 90), ("max_equipos", 1, 20)):
         if campo in data:
             try:
                 valor = int(data[campo])
@@ -911,7 +921,9 @@ def _leer_tienda(t, data):
         if campo in data:
             setattr(t, campo, _fecha(data[campo]))
     if t.modo == "cuota" and t.estado == "activa" and not t.pagado_hasta:
-        t.pagado_hasta = _sumar_meses(hoy_madrid(), 1)
+        dia = data.get("dia_pago")
+        hoy = hoy_madrid()
+        t.pagado_hasta = cuotas.sumar_meses(cuotas.ancla(dia, hoy) if isinstance(dia, int) and 1 <= dia <= 28 else hoy, 1)
 
 
 @pos_bp.get("/estado")
@@ -947,6 +959,9 @@ def crear_tienda():
     db.session.add(t)
     db.session.flush()
     sincronizar_ficha(t)
+    ficha = LocalCliente.query.filter_by(sistema="pos", slug=t.slug).first()
+    ficha.clase = data.get("clase") if data.get("clase") in cuotas.CLASES else None
+    ficha.dia_pago = data["dia_pago"] if isinstance(data.get("dia_pago"), int) and 1 <= data["dia_pago"] <= 28 else None
     db.session.commit()
     return jsonify({**_tienda_dict(t), "codigo": codigo}), 201
 
@@ -1023,8 +1038,10 @@ def registrar_pago(tid):
     """Te ha pagado: la cuota avanza los meses pagados y queda apuntado como venta cobrada, todo a la vez.
     Mandar dos veces el mismo «id_operacion» es un solo pago."""
     from app import cobros
+    from app.routes.central_extra import falta_elegir, leer_desde
     t = PosTienda.query.get_or_404(tid)
     data = request.get_json(silent=True) or {}
+    desde, dia = leer_desde(data)
     try:
         meses = max(1, min(24, int(data.get("meses") or 1)))
         importe = round(float(str(data.get("importe") or (t.cuota_cents or 0) / 100 * meses).replace(",", ".")), 2)
@@ -1047,8 +1064,7 @@ def registrar_pago(tid):
         def aplicar(_):
             t = PosTienda.query.get(tid)
             if t.modo == "cuota":
-                desde = t.pagado_hasta if (t.pagado_hasta and t.pagado_hasta >= hoy) else hoy
-                t.pagado_hasta = _sumar_meses(desde, meses)
+                t.pagado_hasta = adelantar_tienda(t, LocalCliente.query.filter_by(sistema="pos", slug=t.slug).first(), meses, hoy, desde, dia)
             if t.estado in ("prueba", "suspendida"):
                 t.estado = "activa"
             if venta is not None:
@@ -1059,6 +1075,8 @@ def registrar_pago(tid):
             sincronizar_ficha(t)
             return True, t.pagado_hasta.isoformat() if t.modo == "cuota" else ""
         cobros.registrar(ficha.id, venta, clave, meses, round(importe * 100), metodo, hoy, aplicar)
+    except cuotas.FaltaElegir as e:
+        return falta_elegir(e)
     except cobros.ErrorCobro as e:
         return jsonify({"error": str(e)}), e.codigo
     return jsonify(_tienda_dict(PosTienda.query.get(tid)))

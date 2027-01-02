@@ -248,3 +248,13 @@ def test_la_version_0002_se_puede_quitar_solo_si_no_perderia_avisos(base):
     base.sql("UPDATE locales_clientes SET aviso_impago_en = '2027-01-01 09:00:00'")
     with pytest.raises(RuntimeError, match="ya tiene datos"):
         base.bajar("0001")
+
+
+def test_la_version_0006_se_puede_quitar_solo_si_nadie_esta_clasificado(base):
+    base.sql("INSERT INTO locales_clientes (id, sistema, slug, nombre) VALUES (1, 'parking', 'x', 'Inventado')")
+    base.bajar("0005")
+    assert not {"clase", "dia_pago"} & set(base.columnas("locales_clientes")) and base.sql("SELECT nombre FROM locales_clientes") == [("Inventado",)]
+    base.subir()
+    base.sql("UPDATE locales_clientes SET clase = 'prueba'")
+    with pytest.raises(RuntimeError, match="ya tiene datos"):
+        base.bajar("0005")

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from flask import jsonify, request
 
-from app import cobros, db, limiter
+from app import cobros, cuotas, db, limiter
 from app.models import ConfiguracionNegocio, CopiaSistema, LocalCliente, PeticionAyuda, PlantillaAyuda, Venta
 from app.routes.central import NOMBRE_SISTEMA, _json, central_bp, cuota_de_cobro, ingreso_mensual, meses_cuota
 
@@ -132,8 +132,8 @@ def motivos_riesgo(l, ahora=None):
         motivos.append(("El titular nunca ha entrado con su clave", "medio"))
     if l.sistema in ("hosteleria", "peluquerias") and uso.get("tickets_mes") == 0 and ahora.day >= 10 and antiguedad >= 30:
         motivos.append(("No ha cobrado nada este mes", "alto"))
-    if l.renovacion_vencida:
-        motivos.append(("Tiene la renovación vencida", "alto"))
+    if cuotas.tramo(l) == "vencido":
+        motivos.append(("Tiene la cuota vencida", "alto"))
     # Visitas de su web: últimas 2 semanas frente a las 2 anteriores
     visitas = _json(l.visitas_json, [])
     if visitas:
@@ -164,7 +164,7 @@ def clientes_en_riesgo():
     ahora = datetime.utcnow()
     lista = []
     for l in LocalCliente.query.filter(LocalCliente.estado.in_(VIVOS)).all():
-        if l.riesgo_pospuesto_hasta and l.riesgo_pospuesto_hasta > ahora:
+        if cuotas.de_prueba(l) or (l.riesgo_pospuesto_hasta and l.riesgo_pospuesto_hasta > ahora):
             continue
         motivos = motivos_riesgo(l, ahora)
         if not motivos:
@@ -201,17 +201,23 @@ def _texto_recordatorio(l, importe_cents):
     conf = ConfiguracionNegocio.query.first()
     nombre = (l.contacto_nombre or "").split(",")[0].split(" ")[0]
     hola = f"Hola {nombre}," if nombre else "Hola,"
-    vencida = l.renovacion_vencida or (l.dias is not None and l.dias < 0)
     from app.horario import leer_fecha
+    tramo = cuotas.tramo(l) or ("vencido" if l.renovacion_vencida else "proximo")
     dia = leer_fecha(l.renueva)
     fecha = dia.strftime("%d/%m/%Y") if dia else ""
     sistema = NOMBRE_SISTEMA.get(l.sistema, l.sistema)
-    if vencida:
+    hasta = lambda dias: (dia + timedelta(days=dias - 1)).strftime("%d/%m/%Y")  # noqa: E731
+    if tramo == "plazo" and dia:
+        texto = f"{hola} te escribimos de Firztnet: ya puedes pagar la cuota de tu sistema de {sistema} ({l.nombre}), hasta el {hasta(cuotas.DIAS_PLAZO)}"
+    elif tramo == "retraso" and dia:
+        texto = f"{hola} te escribimos de Firztnet: está pendiente la cuota de tu sistema de {sistema} ({l.nombre}), del {fecha}. Puedes pagarla hasta el {hasta(cuotas.DIAS_VENCIDO)}"
+    elif tramo != "proximo":
         texto = f"{hola} te escribimos de Firztnet: la cuota de tu sistema de {sistema} ({l.nombre}) venció el {fecha}"
     else:
         texto = f"{hola} te escribimos de Firztnet para recordarte que el {fecha} se renueva la cuota de tu sistema de {sistema} ({l.nombre})"
     if importe_cents:
-        texto += f": {_euros(importe_cents)}"
+        n = cuotas.cuotas_debidas(l)
+        texto += f". Son {n} cuotas: {_euros(importe_cents * n)} en total" if n > 1 else f": {_euros(importe_cents)}"
     texto += "."
     if conf and conf.telefono_bizum:
         texto += f" Puedes pagarla por Bizum al {conf.telefono_bizum}."
@@ -223,7 +229,7 @@ def proximos_cobros(dias=30):
     from app.horario import leer_fecha
     lista = []
     for l in LocalCliente.query.filter(LocalCliente.estado == "activo").all():
-        if not leer_fecha(l.renueva) or l.dias is None or l.dias > dias:
+        if cuotas.de_prueba(l) or not leer_fecha(l.renueva) or l.dias is None or l.dias > dias:
             continue
         importe = cuota_de_cobro(l)
         texto = _texto_recordatorio(l, importe)
@@ -232,7 +238,8 @@ def proximos_cobros(dias=30):
             telefono = "34" + telefono
         lista.append({
             "id": l.id, "nombre": l.nombre, "sistema": l.sistema, "renueva": l.renueva, "dias": l.dias,
-            "vencida": bool(l.renovacion_vencida or l.dias < 0), "importe_cents": importe, "meses_cuota": meses_cuota(l),
+            "vencida": cuotas.tramo(l) == "vencido", "tramo": cuotas.tramo(l), "cuotas_debidas": cuotas.cuotas_debidas(l),
+            "importe_cents": importe, "meses_cuota": meses_cuota(l),
             "contacto_nombre": l.contacto_nombre, "contacto_email": l.contacto_email, "contacto_telefono": l.contacto_telefono,
             "texto": texto, "whatsapp": f"https://wa.me/{telefono}?text={urllib.parse.quote(texto)}" if len(telefono) >= 11 else None,
         })
@@ -246,9 +253,9 @@ def ver_cobros():
 
 
 def _grupo_cobro(l):
-    """En qué apartado de Cobros sale cada cliente (los de baja no salen)."""
+    """En qué apartado de Cobros sale cada cliente (los de baja y los de prueba no salen)."""
     from app.horario import leer_fecha
-    if l.estado == "baja":
+    if l.estado == "baja" or cuotas.de_prueba(l):
         return None
     if l.estado == "suspendido":
         return "deben"
@@ -256,8 +263,9 @@ def _grupo_cobro(l):
         return "prueba"
     if l.estado != "activo":
         return "sin_fecha"
-    if l.renovacion_vencida or (l.dias is not None and l.dias < 0):
-        return "deben"
+    tramo = cuotas.tramo(l)
+    if tramo in cuotas.TRAMOS_DEBE:
+        return "deben" if tramo == "vencido" else tramo
     if not leer_fecha(l.renueva) or l.dias is None:
         return "sin_fecha"
     return "proximos" if l.dias <= 30 else "al_dia"
@@ -287,6 +295,8 @@ def cobros_todos():
     """Todos los clientes que pagan o van a pagar, por apartados: los que deben, los próximos 30 días,
     los que están al día, los que están en prueba y los que no tienen fecha de renovación."""
     from app.horario import leer_fecha
+    from app.horario import hoy_madrid
+    hoy = hoy_madrid()
     cobros.poner_en_orden()
     pagos, ultimos = _pagos_por_cliente()
     clientes = []
@@ -296,7 +306,7 @@ def cobros_todos():
             continue
         importe = cuota_de_cobro(l)
         texto = whatsapp = None
-        if grupo in ("deben", "proximos") and leer_fecha(l.renueva):
+        if grupo in ("deben", "retraso", "plazo", "proximos") and leer_fecha(l.renueva):
             texto = _texto_recordatorio(l, importe)
             telefono = "".join(ch for ch in (l.contacto_telefono or "") if ch.isdigit())
             if len(telefono) == 9:
@@ -311,17 +321,22 @@ def cobros_todos():
             "texto": texto, "whatsapp": whatsapp, "pago_sin_aplicar": _pendiente_antiguo(pagos.get(l.id)),
             "pagos": [cobros.a_dict(o) for o in pagos.get(l.id, [])], "ultimo_cobro": ultimos.get(l.id),
             "importe_mes_cents": ingreso_mensual(l), "meses_cuota": meses_cuota(l),
+            "tramo": cuotas.tramo(l), "cuotas_debidas": cuotas.cuotas_debidas(l), "clase": l.clase, "dia_pago": l.dia_pago,
+            "primer_pago": cuotas.primer_pago(ingreso_mensual(l), l.dia_pago or 1, hoy) if l.sistema == "pos" and grupo == "prueba" and ingreso_mensual(l) > 0 else None,
             "fecha_mala": l.renueva if l.renueva and not leer_fecha(l.renueva) else None,  # su sistema manda una fecha que no se entiende
         })
     clientes.sort(key=lambda c: (c["dias"] is None, c["dias"] if c["dias"] is not None else 0, (c["nombre"] or "").lower()))
     deben = [c for c in clientes if c["grupo"] == "deben"]
     proximos = [c for c in clientes if c["grupo"] == "proximos"]
+    en_curso = [c for c in clientes if c["grupo"] in ("plazo", "retraso")]
+    locales = LocalCliente.query.all()
     return jsonify({
         "clientes": clientes,
         "resumen": {
             "total_mes_cents": sum(c["importe_mes_cents"] for c in clientes if c["estado"] == "activo"),
-            "por_cobrar_cents": sum(c["importe_cents"] for c in deben + proximos),
-            "deben": len(deben), "proximos": len(proximos),
+            "por_cobrar_cents": sum(c["importe_cents"] * c["cuotas_debidas"] for c in deben + en_curso) + sum(c["importe_cents"] for c in proximos),
+            "deben": len(deben), "proximos": len(proximos), "en_curso": len(en_curso), **cuotas.cifras(locales, hoy),
+            "de_prueba": sum(1 for l in locales if cuotas.de_prueba(l) and l.estado != "baja"),
         },
     })
 
@@ -344,21 +359,20 @@ def _url_sistema(sistema):
     return URLS_SISTEMAS.get(sistema)
 
 
-def _pago_tienda_pos(l, cuotas):
+def _pago_tienda_pos(l, num_cuotas, desde=None, dia=None):
     """El Punto de venta vive aquí mismo, en Central: la cuota de la tienda avanza los meses pagados.
     No confirma: se guarda a la vez que la venta y la operación. La tienda recibe la licencia renovada en su próxima
     conexión (cada 10 minutos) y se le quita el aviso."""
     from app.horario import hoy_madrid
     from app.models import PosTienda
-    from app.routes.pos import _sumar_meses, sincronizar_ficha
+    from app.routes.pos import adelantar_tienda, sincronizar_ficha
     t = PosTienda.query.filter_by(slug=l.slug).first()
     if not t or t.estado == "baja":
         return False, "Esa tienda no existe o está dada de baja"
     if t.modo != "cuota":
         return False, "Esta tienda tiene licencia de pago único, no cuota: no hay renovación que adelantar"
     hoy = hoy_madrid()
-    desde = t.pagado_hasta if (t.pagado_hasta and t.pagado_hasta >= hoy) else hoy
-    t.pagado_hasta = _sumar_meses(desde, cuotas)
+    t.pagado_hasta = adelantar_tienda(t, l, num_cuotas, hoy, desde, dia)
     if t.estado == "prueba":
         t.estado = "activa"
     sincronizar_ficha(t)
@@ -426,6 +440,18 @@ def descartar_pago_pendiente(local_id):
     return jsonify({"ok": True})
 
 
+def leer_desde(data):
+    """Cómo se cuenta este pago (solo Punto de venta): desde qué cuota y, en el primero, con qué día de pago."""
+    desde, dia = data.get("desde"), data.get("dia_pago")
+    return desde if desde in ("atrasos", "este_mes", "dia_pago") else None, dia if isinstance(dia, int) and not isinstance(dia, bool) and 1 <= dia <= 28 else None
+
+
+def falta_elegir(e):
+    """No se ha guardado nada: el panel pregunta y lo manda otra vez."""
+    db.session.rollback()
+    return jsonify({"error": str(e), "falta_elegir": True, "cuotas_debidas": e.debidas}), 409
+
+
 @central_bp.post("/cobros/<int:local_id>/registrar")
 def registrar_cobro(local_id):
     """Apunta que el cliente te ha pagado: la venta cobrada y la operación se guardan juntas y, después, se manda a su
@@ -434,7 +460,7 @@ def registrar_cobro(local_id):
     data = request.get_json(silent=True) or {}
     try:
         importe = round(float(str(data.get("importe", "")).replace(",", ".")), 2)
-        cuotas = max(1, min(24, int(data.get("cuotas") or 1)))
+        num_cuotas = max(1, min(24, int(data.get("cuotas") or 1)))
     except (ValueError, TypeError, OverflowError):
         return jsonify({"error": "Importe no válido"}), 400
     if not 0 < importe <= 100000:
@@ -451,9 +477,13 @@ def registrar_cobro(local_id):
     hoy = hoy_madrid()
     v = Venta(negocio="firztweb", tipo="sistema", cliente_nombre=(razon or l.nombre)[:150], importe=importe, cobrado=True, fecha=hoy,
               sistema=l.sistema, local_id=l.id,
-              descripcion=f"Cuota de {NOMBRE_SISTEMA.get(l.sistema, l.sistema)} · {l.nombre}{fiscal}" + (f" · {cuotas} cuota(s)" if cuotas > 1 else "") + (f" · {metodo}" if metodo else ""))
-    de_aqui = (lambda ficha: _pago_tienda_pos(ficha, cuotas)) if l.sistema == "pos" else None
-    op, nueva = cobros.registrar(local_id, v, clave, cuotas, round(importe * 100), metodo, hoy, de_aqui)
+              descripcion=f"Cuota de {NOMBRE_SISTEMA.get(l.sistema, l.sistema)} · {l.nombre}{fiscal}" + (f" · {num_cuotas} cuota(s)" if num_cuotas > 1 else "") + (f" · {metodo}" if metodo else ""))
+    desde, dia = leer_desde(data)
+    de_aqui = (lambda ficha: _pago_tienda_pos(ficha, num_cuotas, desde, dia)) if l.sistema == "pos" else None
+    try:
+        op, nueva = cobros.registrar(local_id, v, clave, num_cuotas, round(importe * 100), metodo, hoy, de_aqui)
+    except cuotas.FaltaElegir as e:
+        return falta_elegir(e)
     if nueva and op.estado == "enviando":
         op = cobros.enviar(op)
     return jsonify(_respuesta_cobro(op, not nueva)), 201 if nueva else 200
@@ -474,6 +504,8 @@ def recordatorio_por_correo(local_id):
         return jsonify({"error": "Falta configurar RESEND_API_KEY en Railway"}), 400
     remitente = os.environ.get("EMAIL_REMITENTE", "onboarding@resend.dev")
     conf = ConfiguracionNegocio.query.first()
+    if cuotas.de_prueba(l):
+        return jsonify({"error": "Es un cliente de prueba: no se le escribe"}), 400
     texto = _texto_recordatorio(l, cuota_de_cobro(l))
     cuerpo = {"from": f"Firztnet <{remitente}>", "to": [l.contacto_email], "reply_to": (conf.email if conf and conf.email else "contacto@firztnet.es"),
               "subject": f"Recordatorio de tu cuota de Firztnet · {l.nombre}", "text": texto}
@@ -497,7 +529,7 @@ def aviso_diario_cobros():
         l = LocalCliente.query.get(c["id"])
         if l.aviso_cobro == l.renueva:
             continue
-        cuando = "VENCIDA" if c["vencida"] else ("hoy" if c["dias"] == 0 else f"en {c['dias']} día(s)")
+        cuando = {"vencido": "VENCIDA", "retraso": "con retraso", "plazo": "ya se puede pagar"}.get(c["tramo"]) or ("hoy" if c["dias"] == 0 else f"en {c['dias']} día(s)")
         lineas.append(f"• {c['nombre']} ({NOMBRE_SISTEMA.get(c['sistema'], c['sistema'])}) — {cuando}" + (f" · {_euros(c['importe_cents'])}" if c["importe_cents"] else ""))
         l.aviso_cobro = l.renueva
     db.session.commit()
@@ -540,7 +572,7 @@ def estado_copias():
         atrasados = []
         for l in LocalCliente.query.filter(LocalCliente.sistema == c.sistema, LocalCliente.estado.in_(VIVOS)).all():
             copia, uso = _fecha(l.ultima_copia), _fecha(l.ultimo_uso)
-            if l.ultima_copia is not None and uso and (not copia or (uso - copia).total_seconds() / 3600 > HORAS_MAX_SIN_COPIA):
+            if not cuotas.de_prueba(l) and l.ultima_copia is not None and uso and (not copia or (uso - copia).total_seconds() / 3600 > HORAS_MAX_SIN_COPIA):
                 atrasados.append(l.nombre)
         if atrasados and estado == "ok":
             estado = "atrasada"
@@ -633,7 +665,7 @@ def ver_suspensiones():
     lista = [{
         "id": l.id, "nombre": l.nombre, "sistema": l.sistema, "estado": l.estado, "dias": l.dias, "renueva": l.renueva,
         "renovacion_vencida": bool(l.renovacion_vencida), "motivo_suspension": l.motivo_suspension,
-        "importe_cents": ingreso_mensual(l), "se_puede": l.sistema in SISTEMAS_SUSPENDIBLES,
+        "importe_cents": ingreso_mensual(l), "se_puede": l.sistema in SISTEMAS_SUSPENDIBLES, "clase": l.clase, "tramo": cuotas.tramo(l),
     } for l in locales]
     nombres = {l.id: (l.nombre, l.sistema) for l in LocalCliente.query.all()}
     eventos = (EventoCliente.query.filter((EventoCliente.tipo == "suspendido") | (EventoCliente.antes == "suspendido"))
@@ -870,7 +902,7 @@ def config_impago():
     modo = g.get("modo") or ("proponer" if g.get("activo") else "apagado")
     if modo not in MODOS_IMPAGO or (modo == "automatico" and not AUTOMATICO_LISTO):
         modo = "proponer"
-    dias = _entero(g.get("dias"), 1, 90, IMPAGO_INICIAL["dias"])
+    dias = max(cuotas.DIAS_VENCIDO, _entero(g.get("dias"), 1, 90, IMPAGO_INICIAL["dias"]))  # nunca antes de que acabe su margen
     return {"modo": modo, "activo": modo != "apagado", "dias": dias, "aviso_dias": _entero(g.get("aviso_dias"), 0, dias, min(dias, IMPAGO_INICIAL["aviso_dias"])),
             "max_dia": _entero(g.get("max_dia"), 0, 50, IMPAGO_INICIAL["max_dia"]), "max_pct": _entero(g.get("max_pct"), 1, 100, IMPAGO_INICIAL["max_pct"]),
             "parado": bool(g.get("parado")), "automatico_listo": AUTOMATICO_LISTO}
@@ -896,7 +928,7 @@ def _plan_impago(l, conf, hoy, cuarentena=None):
     from app.horario import leer_fecha
     from app.listas import en_cuarentena
     vence = leer_fecha(l.renueva)
-    if l.estado != "activo" or not vence or vence >= hoy:
+    if cuotas.de_prueba(l) or l.estado != "activo" or not vence or vence >= hoy:
         return None
     atraso, avisado = (hoy - vence).days, _avisado_el(l)
     suspende_el = max(vence + timedelta(days=conf["dias"]), (avisado or hoy) + timedelta(days=DIAS_TRAS_AVISO))
@@ -958,7 +990,8 @@ def _texto_aviso_impago(l, suspende_el):
              f"{NOMBRE_SISTEMA.get(l.sistema, l.sistema)} ({l.nombre}) venció el {fecha}")
     importe = cuota_de_cobro(l)
     if importe:
-        texto += f" ({_euros(importe)})"
+        n = cuotas.cuotas_debidas(l)
+        texto += f" ({n} cuotas, {_euros(importe * n)})" if n > 1 else f" ({_euros(importe)})"
     texto += f". Si no está pagada antes del {datetime.fromisoformat(suspende_el).strftime('%d/%m/%Y')}, el sistema quedará suspendido hasta que se pague."
     if conf and conf.telefono_bizum:
         texto += f" Puedes pagarla por Bizum al {conf.telefono_bizum}."
@@ -1128,8 +1161,8 @@ def guardar_impagos():
         nueva = {"modo": modo, "parado": bool(data.get("parado", actual["parado"])), **{k: int(data.get(k, actual[k])) for k in ("dias", "aviso_dias", "max_dia", "max_pct")}}
     except (TypeError, ValueError):
         return jsonify({"error": "Los días y los máximos tienen que ser un número"}), 400
-    if not 1 <= nueva["dias"] <= 90:
-        return jsonify({"error": "Los días de margen van de 1 a 90"}), 400
+    if not cuotas.DIAS_VENCIDO <= nueva["dias"] <= 90:
+        return jsonify({"error": f"Los días de margen van de {cuotas.DIAS_VENCIDO} a 90: hasta entonces el cliente está en plazo"}), 400
     if not 0 <= nueva["aviso_dias"] <= nueva["dias"]:
         return jsonify({"error": "El aviso tiene que ser antes de la suspensión"}), 400
     if not 0 <= nueva["max_dia"] <= 50:
@@ -1160,7 +1193,7 @@ def apuntar_aviso_impago(local_id):
     from app.horario import hoy_madrid, leer_fecha
     l = LocalCliente.query.get_or_404(local_id)
     vence = leer_fecha(l.renueva)
-    if l.estado != "activo" or not vence or vence >= hoy_madrid():
+    if cuotas.de_prueba(l) or l.estado != "activo" or not vence or vence >= hoy_madrid():
         return jsonify({"error": "Este cliente no tiene la cuota vencida"}), 400
     if not _avisado_el(l):
         l.aviso_impago, l.aviso_impago_en, l.aviso_impago_por = l.renueva, datetime.utcnow(), "a mano"
@@ -1276,6 +1309,31 @@ def _opciones_alta(sistema, datos):
     return salida
 
 
+def _apuntar_alta(sistema, cuerpo, datos, d):
+    """Su ficha se crea ya, con la clase y el día de pago que has elegido: no llega a estar «sin clasificar».
+    Lo demás lo completa su sistema en la siguiente lista. Si algo falla aquí, el alta ya está hecha: no se pierde."""
+    from app.routes.central import _anotar_evento
+    clase, dia = d.get("clase"), leer_desde(d)[1]
+    if clase not in cuotas.CLASES and not dia:
+        return
+    try:
+        slug = str(datos.get("slug") or cuerpo["slug"])[:60]
+        l = LocalCliente.query.filter_by(sistema=sistema, slug=slug).first()
+        if not l:
+            l = LocalCliente(sistema=sistema, slug=slug, nombre=str(datos.get("nombre") or cuerpo["nombre"])[:120],
+                             estado=datos.get("estado") if datos.get("estado") in ("prueba", "activo") else "prueba",
+                             prueba_hasta=str(datos.get("prueba_hasta") or "")[:10] or None, contacto_nombre=cuerpo["titular_nombre"] or None,
+                             contacto_email=cuerpo["titular_email"], contacto_telefono=cuerpo["telefono"] or None, alta=datetime.utcnow().isoformat() + "Z")
+            db.session.add(l)
+            db.session.flush()
+            _anotar_evento(l, True, None)
+        l.clase = clase if clase in cuotas.CLASES else l.clase
+        l.dia_pago = dia or l.dia_pago
+        db.session.commit()
+    except Exception:  # noqa: BLE001
+        db.session.rollback()
+
+
 @central_bp.post("/alta")
 @limiter.limit("20 per minute")
 def alta_cliente():
@@ -1326,6 +1384,7 @@ def alta_cliente():
         codigo = r.status_code if r.status_code in (400, 409) else 502
         return jsonify({"error": datos.get("error") or f"Su sistema respondió con un error ({r.status_code}): no se ha creado nada"}), codigo
     acceso = datos.get("acceso") if isinstance(datos.get("acceso"), dict) else {}
+    _apuntar_alta(sistema, cuerpo, datos, d)
     respuesta = jsonify({
         "ok": True, "sistema": sistema, "nombre_sistema": NOMBRE_SISTEMA.get(sistema, sistema),
         "slug": datos.get("slug") or slug, "nombre": datos.get("nombre") or nombre, "estado": datos.get("estado"),

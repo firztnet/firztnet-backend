@@ -23,7 +23,7 @@ CRITICAS = {"ventas": None, "facturas": None, "movimientos_financieros": None, "
             "registros_rgpd": None, "locales_clientes": {"suspendido_impago_en", "suspendido_por_impago", "aviso_impago_en", "impago_exento"}}
 TEXTOS = {"estado", "estado_actual", "sistema", "slug", "tipo", "tipo_trabajo", "negocio", "metodo", "metodo_pago", "numero", "numero_orden",
           "plan", "renueva", "renueva_antes", "presupuesto_estado", "resolucion", "referencia", "periodo", "decision", "resultado", "version",
-          "impago_json", "modulos_json", "precios_modulos_json", "aviso_impago", "aviso_impago_por", "propuesto_impago"}
+          "clase", "impago_json", "modulos_json", "precios_modulos_json", "aviso_impago", "aviso_impago_por", "propuesto_impago"}
 MIRAR = {"visitas_vistas_hasta"}  # cambian solo por abrir una pantalla
 SIN_APUNTAR = {"estadisticas.marcar_vistas", "auth.login"}  # el acceso se apunta con su propio detalle
 

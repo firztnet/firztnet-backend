@@ -277,5 +277,5 @@ def test_una_fecha_mala_se_marca_en_ese_cliente_y_el_resto_sigue(http, a, mala):
     mandar(http, [ficha("parking", 1), ficha("parking", 2, renueva=mala), ficha("parking", 3, renueva=ayer, dias=-1, renovacion_vencida=True)])
     filas = {c["nombre"][18:19]: c for c in http.get("/api/central/cobros/todos", headers=a).get_json()["clientes"]}
     assert filas["2"]["fecha_mala"] == mala and filas["2"]["grupo"] == "sin_fecha"
-    assert filas["1"]["fecha_mala"] is None and filas["3"]["grupo"] == "deben" and filas["3"]["texto"]
+    assert filas["1"]["fecha_mala"] is None and filas["3"]["grupo"] == "plazo" and filas["3"]["texto"]
     assert len(http.get("/api/central/cobros", headers=a).get_json()) == 2

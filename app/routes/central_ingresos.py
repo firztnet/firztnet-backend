@@ -11,6 +11,7 @@ from datetime import date, datetime
 
 from flask import jsonify, request
 
+from app import cuotas
 from app.horario import hoy_madrid
 from app.models import Cliente, LocalCliente, MovimientoFinanciero, Reparacion, Venta
 from app.routes.central import NOMBRE_SISTEMA, central_bp, ingreso_mensual
@@ -38,14 +39,17 @@ def _leer_fecha(texto):
 
 
 def _estado_cobro(l):
+    if cuotas.de_prueba(l):
+        return "de_prueba"
     if l.estado == "suspendido":
         return "suspendido"
     if l.estado in ("prueba", "prueba_vencida"):
         return "prueba"
     if l.estado == "baja":
         return "baja"
-    if l.renovacion_vencida or (l.dias is not None and l.dias < 0):
-        return "debe"
+    tramo = cuotas.tramo(l)
+    if tramo in ("retraso", "vencido"):
+        return "debe" if tramo == "vencido" else "retraso"
     return "al_dia" if l.renueva else "sin_fecha"
 
 
@@ -132,7 +136,8 @@ def ingresos():
         "mes_anterior_cents": sum(p["cents"] for p in pagos if ant_ini <= p["fecha"] <= ant_fin),
         "este_ano_cents": sum(p["cents"] for p in pagos if p["fecha"].year == hoy.year),
         "total_cents": sum(p["cents"] for p in pagos),
-        "cuotas_mes_cents": sum(ingreso_mensual(l) for l in locales if l.estado == "activo"),
+        "cuotas_mes_cents": cuotas.cifras(locales, hoy)["contratado_mes_cents"],
+        "pendiente_cents": cuotas.cifras(locales, hoy)["pendiente_cents"],
     }
 
     # Últimos 12 meses, por sección (para el gráfico)
@@ -160,7 +165,7 @@ def ingresos():
         c["pagos"].append({"fecha": p["fecha"].isoformat(), "importe_cents": p["cents"], "concepto": p["concepto"], "metodo": p["metodo"]})
     # Los clientes de los sistemas salen aunque no hayan pagado nada en el periodo (menos los de baja)
     for l in locales:
-        if l.estado != "baja" and l.sistema in NOMBRE_SISTEMA:
+        if l.estado != "baja" and not cuotas.de_prueba(l) and l.sistema in NOMBRE_SISTEMA:
             clientes[(l.sistema, f"l{l.id}")].setdefault("nombre", l.nombre)
     secciones = {}
     for (sec, clave), c in clientes.items():
@@ -169,7 +174,7 @@ def ingresos():
                 "ultimo": c["pagos"][0]["fecha"] if c["pagos"] else None, "pagos": c["pagos"]}
         if clave.startswith("l") and clave[1:].isdigit() and int(clave[1:]) in por_id:
             l = por_id[int(clave[1:])]
-            fila.update({"id": l.id, "cuota_mes_cents": ingreso_mensual(l), "estado": _estado_cobro(l), "renueva": l.renueva})
+            fila.update({"id": l.id, "cuota_mes_cents": 0 if cuotas.de_prueba(l) else ingreso_mensual(l), "estado": _estado_cobro(l), "renueva": l.renueva})
         secciones.setdefault(sec, []).append(fila)
     lista = []
     for sec in ORDEN_SECCIONES + sorted(set(secciones) - set(ORDEN_SECCIONES)):
@@ -180,7 +185,7 @@ def ingresos():
         lista.append({
             "clave": sec, "nombre": NOMBRE_SECCION.get(sec, sec), "total_cents": sum(f["total_cents"] for f in filas),
             "n_pagos": sum(f["n_pagos"] for f in filas), "n_clientes": len(filas),
-            "cuotas_mes_cents": sum(f.get("cuota_mes_cents") or 0 for f in filas if f.get("estado") in ("al_dia", "debe", "sin_fecha")),
+            "cuotas_mes_cents": sum(f.get("cuota_mes_cents") or 0 for f in filas if f.get("estado") in ("al_dia", "retraso", "debe", "sin_fecha")),
             "clientes": filas,
         })
     return jsonify({"resumen": resumen, "grafico": grafico, "secciones": lista,

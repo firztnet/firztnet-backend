@@ -1177,6 +1177,10 @@ class LocalCliente(db.Model):
     propuesto_impago = db.Column(db.String(10))  # renovación de la que ya te propuso suspenderlo por Telegram
     suspendido_impago_en = db.Column(db.DateTime)  # última orden de suspensión por impago (para el máximo diario)
 
+    # Clientes reales y fechas de pago (enero de 2027): las reglas están en app/cuotas.py
+    clase = db.Column(db.String(10))  # real, prueba o vacío (sin clasificar). La eliges tú; su sistema no la toca
+    dia_pago = db.Column(db.Integer)  # día del mes en que paga, del 1 al 28 (vacío: el que traiga su sistema)
+
     __table_args__ = (db.UniqueConstraint("sistema", "slug", name="uq_local_sistema_slug"),)
 
 
@@ -1216,6 +1220,7 @@ class ResumenDiario(db.Model):
     ingresos_mes_cents = db.Column(db.Integer, default=0)
     clientes_pagando = db.Column(db.Integer, default=0)
     clientes_prueba = db.Column(db.Integer, default=0)
+    corte = db.Column(db.Boolean)  # ese día se reclasificaron clientes: no se compara con fotos anteriores
 
 
 class InformeMensual(db.Model):
