@@ -268,3 +268,14 @@ def test_la_version_0007_se_puede_quitar_solo_si_no_se_usa(base):
     base.sql("UPDATE contratos_mantenimiento SET dia_visita = 7")
     with pytest.raises(RuntimeError, match="ya tiene datos"):
         base.bajar("0006")
+
+
+def test_la_version_0008_se_puede_quitar_solo_si_no_se_usa(base):
+    base.sql("INSERT INTO reparaciones (id, numero_orden, cliente_id, equipo) VALUES (1, '2027-0001', 1, 'Inventado')")
+    base.bajar("0007")
+    assert not {"resultado", "sin_cargo", "importe_acordado", "garantia_de_id", "historial"} & set(base.columnas("reparaciones"))
+    base.subir()
+    assert base.sql("SELECT equipo, resultado FROM reparaciones") == [("Inventado", None)]
+    base.sql("UPDATE reparaciones SET historial = '[]'")
+    with pytest.raises(RuntimeError, match="ya tiene datos"):
+        base.bajar("0007")

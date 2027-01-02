@@ -1,12 +1,18 @@
 from datetime import datetime
 from flask import Blueprint, request, jsonify
-from app import db
+from app import db, ordenes
 from app.models import Reparacion, Cliente, ReparacionRepuesto, Repuesto, Firma, PlantillaMensaje, ChecklistItem, MovimientoFinanciero
 from app.firmas import guardar_firma_png
 from app.notificaciones import renderizar_plantilla, generar_enlace_whatsapp_texto
 from app.secretos import guardar_wifi, leer, NoSePuedeLeer
 
 reparaciones_bp = Blueprint("reparaciones", __name__)
+
+
+@reparaciones_bp.app_errorhandler(ordenes.ErrorOrden)
+def _error_orden(e):
+    db.session.rollback()
+    return jsonify(e.datos), e.codigo
 
 
 def responder_wifi(objeto):
@@ -58,7 +64,8 @@ def listar_reparaciones():
                 Cliente.nombre.ilike(f"%{q}%"),
             )
         )
-    reparaciones = query.order_by(Reparacion.fecha_recepcion.desc()).all()
+    from sqlalchemy.orm import selectinload
+    reparaciones = query.options(selectinload(Reparacion.movimientos)).order_by(Reparacion.fecha_recepcion.desc()).all()
     return jsonify([r.to_dict() for r in reparaciones])
 
 
@@ -117,7 +124,46 @@ def obtener_reparacion(rep_id):
     data["firmas"] = [f.to_dict() for f in Firma.query.filter_by(reparacion_id=rep_id).order_by(Firma.fecha.desc()).all()]
     from app.presupuestos_firmados import historial
     data["presupuesto_decisiones"] = [d.to_dict() for d in historial(rep_id)]
+    data["historial"] = ordenes.historial(reparacion)[::-1]
+    data.update(ordenes.enlaces(reparacion))
     return jsonify(data)
+
+
+@reparaciones_bp.post("/<int:rep_id>/deshacer-entrega")
+def deshacer_entrega(rep_id):
+    """La entrega se marcó por error: vuelve a donde estaba, con el motivo apuntado."""
+    data = request.get_json() or {}
+    ordenes.en_turno(rep_id, lambda r: ordenes.deshacer_entrega(r, data))
+    return jsonify(Reparacion.query.get_or_404(rep_id).to_dict())
+
+
+@reparaciones_bp.post("/<int:rep_id>/sin-cargo")
+def no_se_cobra(rep_id):
+    data = request.get_json() or {}
+    ordenes.en_turno(rep_id, lambda r: ordenes.no_se_cobra(r, data))
+    return jsonify(Reparacion.query.get_or_404(rep_id).to_dict())
+
+
+@reparaciones_bp.post("/<int:rep_id>/garantia")
+def vuelve_por_garantia(rep_id):
+    """El equipo entregado vuelve averiado: orden nueva unida a esta."""
+    data = request.get_json() or {}
+
+    def abrir(r):
+        n, nueva = ordenes.vuelve_por_garantia(r, data)
+        return n.id, nueva
+    nueva_id, nueva = ordenes.en_turno(rep_id, abrir)
+    return jsonify(Reparacion.query.get_or_404(nueva_id).to_dict()), 201 if nueva else 200
+
+
+@reparaciones_bp.post("/<int:rep_id>/notas")
+def apuntar_nota(rep_id):
+    """Notas internas: no las ve el cliente, y se pueden apuntar también con la orden entregada."""
+    texto = str((request.get_json() or {}).get("texto") or "").strip()[:1000]
+    if not texto:
+        return jsonify({"error": "Escribe la nota"}), 400
+    ordenes.en_turno(rep_id, lambda r: ordenes.apuntar(r, "nota", texto))
+    return jsonify(ordenes.historial(Reparacion.query.get_or_404(rep_id))[::-1]), 201
 
 
 @reparaciones_bp.post("/<int:rep_id>/wifi")
@@ -131,6 +177,7 @@ def editar_reparacion(rep_id):
     estimada de entrega (si al principio no la sabías)."""
     reparacion = Reparacion.query.get_or_404(rep_id)
     data = request.get_json() or {}
+    antes = {c: getattr(reparacion, c) for c in ordenes.CAMPOS if c in data}
 
     # Campos de texto que también se pueden corregir desde "Editar" (con su tamaño máximo).
     # El equipo no puede quedar vacío.
@@ -170,56 +217,22 @@ def editar_reparacion(rep_id):
     if "wifi_ssid" in data:
         reparacion.wifi_ssid = data["wifi_ssid"]
     guardar_wifi(reparacion, data)
+    ordenes.corregir(reparacion, {c: v for c, v in antes.items() if (getattr(reparacion, c) or None) != (v or None)}, data)
     db.session.commit()
     return jsonify(reparacion.to_dict())
 
 
 @reparaciones_bp.patch("/<int:rep_id>/estado")
 def cambiar_estado(rep_id):
-    """Mueve la reparación en el kanban. Estados especiales (entregado,
-    no_reparable) disparan la lógica adicional (garantía, motivo)."""
-    reparacion = Reparacion.query.get_or_404(rep_id)
+    """Pasa la orden al paso siguiente (o al anterior). Las reglas están en app/ordenes.py."""
     data = request.get_json() or {}
     nuevo_estado = data.get("estado")
     if not nuevo_estado:
         return jsonify({"error": "Falta el campo 'estado'"}), 400
-
-    if nuevo_estado == "entregado":
-        total_pagado = sum(
-            float(m.monto) for m in MovimientoFinanciero.query.filter_by(reparacion_id=rep_id, tipo="ingreso").all()
-        )
-        importe_total = float(reparacion.presupuesto_importe or 0)
-
-        if total_pagado <= 0:
-            return jsonify({
-                "error": "sin_pago",
-                "mensaje": "No se ha registrado ningún pago para esta reparación. Registra al menos un cobro antes de entregar el equipo.",
-            }), 400
-
-        if importe_total > 0 and total_pagado < importe_total and not data.get("confirmar_pago_parcial"):
-            return jsonify({
-                "error": "pago_parcial",
-                "mensaje": f"Solo se han cobrado {total_pagado:.2f} € de {importe_total:.2f} € presupuestados. ¿Confirmas la entrega de todos modos?",
-                "total_pagado": round(total_pagado, 2),
-                "importe_total": round(importe_total, 2),
-                "requiere_confirmacion": True,
-            }), 409
-
-        venia_de_no_reparable = reparacion.estado_actual == "no_reparable"
-        reparacion.marcar_entregada(con_garantia=not venia_de_no_reparable)
-    elif nuevo_estado == "completado":
-        reparacion.marcar_completada()
-    elif nuevo_estado == "no_reparable":
-        if not data.get("motivo"):
-            return jsonify({"error": "Indica el motivo de no reparable"}), 400
-        reparacion.marcar_no_reparable(data["motivo"])
-    else:
-        reparacion.estado_actual = nuevo_estado
-
-    if nuevo_estado == "listo" and not reparacion.fecha_listo:
-        reparacion.fecha_listo = datetime.utcnow()
-
-    db.session.commit()
+    movida = ordenes.en_turno(rep_id, lambda r: ordenes.mover(r, nuevo_estado, data))
+    reparacion = Reparacion.query.get_or_404(rep_id)
+    if movida is not True:  # al volver atrás no se le escribe al cliente
+        return jsonify(reparacion.to_dict())
 
     respuesta = reparacion.to_dict()
 
@@ -247,8 +260,14 @@ def añadir_repuesto(rep_id):
     numero_factura_compra, fecha_compra) son opcionales."""
     reparacion = Reparacion.query.get_or_404(rep_id)
     data = request.get_json() or {}
+    ordenes.exigir_abierta(reparacion, "no se le añaden piezas")
     repuesto = Repuesto.query.get_or_404(data.get("repuesto_id"))
-    cantidad = int(data.get("cantidad", 1))
+    try:
+        cantidad = int(data.get("cantidad", 1))
+    except (TypeError, ValueError):
+        cantidad = 0
+    if cantidad < 1:
+        return jsonify({"error": "La cantidad tiene que ser 1 o más"}), 400
 
     if repuesto.stock_actual < cantidad:
         return jsonify({"error": "Stock insuficiente de ese repuesto"}), 400
@@ -425,6 +444,7 @@ def eliminar_reparacion(rep_id):
     SesionTrabajo.query.filter_by(reparacion_id=rep_id).delete()
     Recordatorio.query.filter_by(reparacion_id=rep_id).delete()
     RMA.query.filter_by(reparacion_id=rep_id).update({"reparacion_id": None})
+    Reparacion.query.filter_by(garantia_de_id=rep_id).update({"garantia_de_id": None})
     # Primero se borra todo lo que cuelga de la orden y DESPUÉS la orden: si la base
     # de datos es PostgreSQL (que vigila estas relaciones), al revés daría error.
     db.session.flush()

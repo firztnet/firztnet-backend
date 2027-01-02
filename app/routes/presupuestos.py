@@ -1,6 +1,6 @@
 from decimal import Decimal, InvalidOperation
 from flask import Blueprint, request, jsonify, send_file
-from app import db
+from app import db, ordenes
 from app.models import Reparacion, ConfiguracionNegocio
 from app.pdf_generator import generar_pdf_presupuesto
 from app.firmas import ruta_completa
@@ -13,6 +13,7 @@ presupuestos_bp = Blueprint("presupuestos", __name__)
 def crear_o_editar_presupuesto(rep_id):
     """Crea o cambia el presupuesto. Si cambia algo de lo que ya había, es una versión nueva y el cliente tiene que aceptarla."""
     reparacion = Reparacion.query.get_or_404(rep_id)
+    ordenes.exigir_abierta(reparacion, "el presupuesto no cambia")
     data = request.get_json() or {}
     try:
         importe = Decimal(str(data.get("importe")).strip().replace(",", ".")).quantize(Decimal("0.01"))
@@ -23,6 +24,16 @@ def crear_o_editar_presupuesto(rep_id):
     cambiar(reparacion, importe, data.get("descripcion"))
     db.session.commit()
     return jsonify(reparacion.to_dict())
+
+
+@presupuestos_bp.post("/reparaciones/<int:rep_id>/presupuesto/de-palabra")
+def contestar_de_palabra(rep_id):
+    """El cliente te lo ha dicho en persona o por teléfono."""
+    aceptado = (request.get_json() or {}).get("aceptado")
+    if not isinstance(aceptado, bool):
+        return jsonify({"error": "Falta indicar si lo acepta o no"}), 400
+    ordenes.en_turno(rep_id, lambda r: ordenes.de_palabra(r, aceptado))
+    return jsonify(Reparacion.query.get_or_404(rep_id).to_dict())
 
 
 @presupuestos_bp.get("/reparaciones/<int:rep_id>/presupuesto/pdf")

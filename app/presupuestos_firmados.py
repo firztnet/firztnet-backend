@@ -13,6 +13,7 @@ from sqlalchemy import or_, update
 from app import db
 from app.firmas import guardar_firma_png, ruta_completa
 from app.ip import ip_cliente
+from app.ordenes import ENTREGADOS, al_aceptar, al_rechazar, volver_a_abrir
 from app.models import Firma, PresupuestoDecision, Reparacion
 
 
@@ -35,6 +36,8 @@ def cambiar(r, importe, descripcion):
     if r.presupuesto_importe is not None and not mismo:
         r.presupuesto_version = version(r) + 1
     r.presupuesto_importe, r.presupuesto_descripcion = importe, descripcion
+    if r.estado_actual == "no_reparable" and r.resultado == "rechazado":
+        volver_a_abrir(r)  # otro presupuesto para lo que rechazó
     r.presupuesto_estado, r.presupuesto_fecha = "pendiente", datetime.utcnow()
     return True
 
@@ -62,11 +65,12 @@ def decidir(r, aceptado, firma_png=None, nombre=None, version_vista=None):
     # Un solo paso en la base: de dos respuestas a la vez solo entra una, y nunca sobre un presupuesto que acaba de cambiar
     hecho = db.session.execute(
         update(Reparacion).where(Reparacion.id == rep_id, db.func.coalesce(Reparacion.presupuesto_version, 1) == v,
+                                 Reparacion.estado_actual.notin_(ENTREGADOS),
                                  or_(Reparacion.presupuesto_estado.is_(None), Reparacion.presupuesto_estado != "aceptado"))
         .values(presupuesto_estado=decision).execution_options(synchronize_session=False)).rowcount
     if not hecho:
         db.session.rollback()
-        raise ErrorPresupuesto("Este presupuesto ya está aceptado o acaba de cambiar. Actualiza la página. Si necesitas cambiar algo, escríbenos.")
+        raise ErrorPresupuesto("Este presupuesto ya está aceptado o cerrado, o acaba de cambiar. Actualiza la página. Si necesitas cambiar algo, escríbenos.")
     db.session.expire_all()
     r = db.session.get(Reparacion, rep_id)
     d = PresupuestoDecision(reparacion_id=rep_id, version=v, decision=decision, equipo=r.equipo, importe=r.presupuesto_importe,
@@ -87,7 +91,9 @@ def decidir(r, aceptado, firma_png=None, nombre=None, version_vista=None):
             db.session.flush()
             d.firma_id = firma.id
             # Con el presupuesto aceptado, la orden avanza sola
-            r.estado_actual = {"diagnostico": "reparacion", "contratado": "en_proceso"}.get(r.estado_actual, r.estado_actual)
+            al_aceptar(r)
+        else:
+            al_rechazar(r)
         d.huella = huella(d)
         db.session.add(d)
         db.session.commit()
@@ -127,6 +133,8 @@ def firma_vigente(r):
     d = next((x for x in decisiones if x.version == version(r) and x.decision == "aceptado"), None)
     if d:
         return db.session.get(Firma, d.firma_id) if d.firma_id else None
+    if version(r) > 1:
+        return None  # aceptado de palabra: no se le pone la firma de una versión anterior
     return Firma.query.filter_by(reparacion_id=r.id, tipo="presupuesto").order_by(Firma.id.desc()).first()
 
 

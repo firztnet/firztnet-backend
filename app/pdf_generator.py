@@ -18,6 +18,7 @@ from app.imagenes import firma_para_pdf
 import qrcode
 from reportlab.pdfgen import canvas
 from app.models import ConfiguracionNegocio
+from app.ordenes import resultado
 
 LOGO_PATH = os.path.join(os.path.dirname(__file__), "static", "logo_firztnet.png")
 
@@ -63,7 +64,8 @@ def generar_pdf_comprobante(reparacion, tipo, enlace_seguimiento=None):
 
     c.setFillColor(GRIS_TEXTO)
     c.setFont("Helvetica-Bold", 13)
-    c.drawString(margen, y, TITULOS.get(tipo, "Comprobante"))
+    como = resultado(reparacion)
+    c.drawString(margen, y, "Equipo sin reparar" if tipo == "no_reparable" and como == "rechazado" else TITULOS.get(tipo, "Comprobante"))
     y -= 6 * mm
 
     c.setFont("Helvetica", 9)
@@ -93,7 +95,10 @@ def generar_pdf_comprobante(reparacion, tipo, enlace_seguimiento=None):
 
     if tipo == "entrega":
         linea("Fecha de entrega", _fecha(reparacion.fecha_entrega))
-        linea("Garantía válida hasta", _fecha(reparacion.fecha_fin_garantia))
+        if como in ("sin_arreglo", "rechazado"):
+            linea("Resultado", "Devuelto sin reparar")
+        else:
+            linea("Garantía válida hasta", _fecha(reparacion.fecha_fin_garantia))
     elif tipo == "no_reparable":
         linea("Motivo", reparacion.motivo_no_reparable or "—")
 
@@ -121,7 +126,8 @@ def generar_pdf_comprobante(reparacion, tipo, enlace_seguimiento=None):
         "disponibilidad. No nos responsabilizamos de equipos no recogidos pasado ese plazo."
     )
     if tipo == "entrega":
-        condiciones = "Garantía de 6 meses desde la fecha de entrega, cubre exclusivamente la reparación realizada."
+        condiciones = ("Equipo devuelto sin reparar: no lleva garantía." if como in ("sin_arreglo", "rechazado")
+                       else "Garantía de 6 meses desde la fecha de entrega, cubre exclusivamente la reparación realizada.")
     c.drawString(margen, 16 * mm, condiciones[:95])
 
     contacto = " · ".join(filter(None, [negocio.direccion, negocio.telefono, negocio.email]))

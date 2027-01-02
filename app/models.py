@@ -155,6 +155,13 @@ class Reparacion(db.Model):
     periodo = db.Column(db.String(7), nullable=True)
     cuota_mes = db.Column(db.Numeric(10, 2), nullable=True)  # cuota acordada para ese mes (si luego cambia la cuota, los meses ya cobrados no cambian)
 
+    # Ver app/ordenes.py
+    resultado = db.Column(db.String(20))  # reparado / sin_arreglo / rechazado; vacío en las órdenes antiguas
+    sin_cargo = db.Column(db.String(20))  # por qué se entregó sin cobrar
+    importe_acordado = db.Column(db.Numeric(10, 2))  # lo que debe, si se entregó pendiente de pago y sin presupuesto
+    garantia_de_id = db.Column(db.Integer)  # la orden de la que viene, si ha vuelto por garantía
+    historial = db.Column(db.Text)  # JSON: correcciones, entregas deshechas y notas
+
     repuestos_usados = db.relationship("ReparacionRepuesto", backref="reparacion", lazy=True)
     movimientos = db.relationship("MovimientoFinanciero", backref="reparacion", lazy=True)
     comprobantes = db.relationship("Comprobante", backref="reparacion", lazy=True)
@@ -179,7 +186,12 @@ class Reparacion(db.Model):
         self.motivo_no_reparable = motivo
 
     def to_dict(self):
+        from app import ordenes
         return {
+            "resultado": ordenes.resultado(self),
+            "cerrada": ordenes.cerrada(self),
+            "pago": ordenes.pago(self),
+            "garantia_de_id": self.garantia_de_id,
             "id": self.id,
             "numero_orden": self.numero_orden,
             "cliente": self.cliente.to_dict() if self.cliente else None,

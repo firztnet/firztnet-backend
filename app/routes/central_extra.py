@@ -768,21 +768,20 @@ def eliminar_cliente(local_id):
 # ====================== Tablero de clientes: los del taller ======================
 # La pantalla «Clientes» de Central pone en columnas por estado a los clientes de tus sistemas
 # y, en su pestaña, a los del taller (Reparaciones). Aquí se calcula el estado de cada uno.
-ESTADOS_TALLER_CERRADOS = ("entregado", "completado", "no_reparable", "listo")
-
-
-def _estado_cliente_taller(c, reps, cobrado, contratos_activos, hoy):
+def _estado_cliente_taller(c, reps, contratos_activos, hoy):
     """Devuelve (estado, detalle, importe_pendiente) con este orden de prioridad:
     por cobrar → listo para recoger → en curso → mantenimiento → garantía → al corriente / inactivo."""
-    sin_cobrar = [r for r in reps if r.estado_actual in ("entregado", "completado") and cobrado.get(r.id, 0) <= 0]
+    from app import ordenes
+    sin_cobrar = [r for r in reps if ordenes.sin_cobrar(r)]
     if sin_cobrar:
-        pendiente = sum(float(r.presupuesto_importe or 0) for r in sin_cobrar if r.presupuesto_estado != "rechazado")
+        pendiente = sum(ordenes.pago(r)["falta"] or 0 for r in sin_cobrar)
         return "cobrar", f"{len(sin_cobrar)} entregada{'s' if len(sin_cobrar) > 1 else ''} sin cobrar · {sin_cobrar[0].equipo}", round(pendiente, 2)
-    listos = [r for r in reps if r.estado_actual == "listo"]
+    listos = [r for r in reps if ordenes.por_recoger(r)]
     if listos:
         dias = max(((hoy - r.fecha_listo).days for r in listos if r.fecha_listo), default=0)
-        return "listo", f"{listos[0].equipo} · listo hace {dias} d" if dias else f"{listos[0].equipo} · listo hoy", 0
-    abiertas = [r for r in reps if r.estado_actual not in ESTADOS_TALLER_CERRADOS]
+        como = "listo" if listos[0].estado_actual == "listo" else "sin reparar, por recoger"
+        return "listo", f"{listos[0].equipo} · {como}" + (f" · hace {dias} d" if dias else ""), 0
+    abiertas = [r for r in reps if not ordenes.cerrada(r) and not ordenes.por_recoger(r)]
     if abiertas:
         return "curso", f"{abiertas[0].equipo}" + (f" y {len(abiertas) - 1} más" if len(abiertas) > 1 else ""), 0
     if c.id in contratos_activos:
@@ -801,11 +800,12 @@ def _estado_cliente_taller(c, reps, cobrado, contratos_activos, hoy):
 @central_bp.get("/clientes-taller")
 def clientes_taller():
     from sqlalchemy import func
+    from sqlalchemy.orm import selectinload
     from app.models import Cliente, ContratoMantenimiento, MovimientoFinanciero, Reparacion
     hoy = datetime.utcnow()
     clientes = Cliente.query.filter(Cliente.es_contacto.isnot(True)).order_by(Cliente.nombre).all()
     reps_de = {}
-    for r in Reparacion.query.filter(Reparacion.contrato_id.is_(None)).all():
+    for r in Reparacion.query.options(selectinload(Reparacion.movimientos)).filter(Reparacion.contrato_id.is_(None)).all():
         reps_de.setdefault(r.cliente_id, []).append(r)
     cobrado = dict(db.session.query(MovimientoFinanciero.reparacion_id, func.sum(MovimientoFinanciero.monto))
                    .filter(MovimientoFinanciero.tipo == "ingreso", MovimientoFinanciero.reparacion_id.isnot(None))
@@ -825,7 +825,7 @@ def clientes_taller():
     salida = []
     for c in clientes:
         reps = sorted(reps_de.get(c.id, []), key=lambda r: r.fecha_recepcion or hoy, reverse=True)
-        estado, detalle, pendiente = _estado_cliente_taller(c, reps, cobrado, contratos, hoy)
+        estado, detalle, pendiente = _estado_cliente_taller(c, reps, contratos, hoy)
         deudas = debe_mant.get(c.id, [])
         pendiente = round(pendiente + sum(d["importe"] for d in deudas), 2)
         if estado in ("mant", "garantia", "corriente", "inactivo") and any(d["tramo"] in ("retraso", "vencido") for d in deudas):

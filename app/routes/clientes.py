@@ -1,7 +1,6 @@
 from datetime import datetime
-from decimal import Decimal
 from flask import Blueprint, request, jsonify
-from app import db
+from app import db, ordenes
 from app.models import Cliente, NEGOCIOS_CLIENTE
 
 clientes_bp = Blueprint("clientes", __name__)
@@ -105,18 +104,16 @@ def convertir_cliente(cliente_id):
 
 
 def _resumen_alertas(cliente):
-    """Calcula, para un cliente: cuántas reparaciones entregadas no
-    tienen ningún cobro registrado, y qué reparaciones siguen dentro
+    """Calcula, para un cliente: qué reparaciones entregadas están
+    pendientes de pago, y qué reparaciones siguen dentro
     del plazo de garantía."""
     hoy = datetime.utcnow()
     sin_cobrar = []
     en_garantia = []
 
     for rep in cliente.reparaciones:
-        if rep.estado_actual in ("entregado", "completado"):
-            total_cobrado = sum((m.monto for m in rep.movimientos if m.tipo == "ingreso"), Decimal("0"))
-            if total_cobrado <= 0:
-                sin_cobrar.append({"id": rep.id, "numero_orden": rep.numero_orden, "equipo": rep.equipo})
+        if ordenes.sin_cobrar(rep):
+            sin_cobrar.append({"id": rep.id, "numero_orden": rep.numero_orden, "equipo": rep.equipo})
 
         if rep.fecha_fin_garantia and rep.fecha_fin_garantia >= hoy:
             en_garantia.append({
@@ -209,6 +206,7 @@ def olvidar_cliente(cliente_id):
         from app.presupuestos_firmados import anonimizar
         anonimizar(rep.id)  # queda qué se aceptó y cuándo, sin el nombre, la IP ni la firma
         rep.direccion_servicio = None
+        rep.historial = None  # notas y correcciones pueden llevar datos suyos
         rep.wifi_ssid = None
         rep.wifi_password = None
 

@@ -1,5 +1,6 @@
 from collections import Counter
 from flask import Blueprint, request, jsonify
+from app import ordenes
 from app.models import Reparacion
 
 sugerencias_bp = Blueprint("sugerencias", __name__)
@@ -28,7 +29,7 @@ def fallos_frecuentes():
     palabras_busqueda = _palabras_clave(problema) if problema else set()
 
     coincidencias = []
-    for rep in candidatas:
+    for rep in (x for x in candidatas if ordenes.resultado(x) == "reparado"):
         puntos = 0
         if marca and rep.marca and rep.marca.lower() == marca:
             puntos += 2
@@ -77,7 +78,7 @@ def estimador_tiempo_coste():
     if categoria:
         query = query.filter(Reparacion.categoria == categoria)
 
-    reparaciones = query.all()
+    reparaciones = [x for x in query.all() if ordenes.resultado(x) == "reparado"]
     if not reparaciones:
         return jsonify({"encontradas": 0, "horas_promedio": None, "precio_sugerido": None})
 

@@ -2,7 +2,7 @@ import os
 import uuid
 from flask import Blueprint, request, jsonify, send_from_directory, current_app
 from werkzeug.utils import secure_filename
-from app import db
+from app import db, ordenes
 from app.imagenes import TIPOS, tipo_de_foto
 from app.models import FotoReparacion, Reparacion
 
@@ -29,6 +29,7 @@ def subir_fotos(rep_id):
     """Sube una o varias fotos del estado del equipo al recibirlo.
     Espera un form-data con uno o varios campos 'foto'."""
     reparacion = Reparacion.query.get_or_404(rep_id)
+    ordenes.exigir_abierta(reparacion, "las fotos de recepción no cambian")
     archivos = request.files.getlist("foto")
     if not archivos:
         return jsonify({"error": "No se recibió ninguna foto"}), 400
@@ -79,6 +80,7 @@ def ver_foto(foto_id):
 @fotos_bp.delete("/fotos/<int:foto_id>")
 def borrar_foto(foto_id):
     foto = FotoReparacion.query.get_or_404(foto_id)
+    ordenes.exigir_abierta(Reparacion.query.get_or_404(foto.reparacion_id), "las fotos de recepción no cambian")
     ruta = os.path.join(FOTOS_DIR, foto.nombre_archivo)
     if os.path.exists(ruta):
         os.remove(ruta)

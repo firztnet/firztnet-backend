@@ -1,6 +1,6 @@
 from datetime import datetime
 from flask import Blueprint, request, jsonify
-from app import db
+from app import db, ordenes
 from app.models import SesionTrabajo, Reparacion, ConfiguracionNegocio
 
 sesiones_bp = Blueprint("sesiones", __name__)
@@ -31,7 +31,7 @@ def listar_sesiones(rep_id):
 
 @sesiones_bp.post("/reparaciones/<int:rep_id>/sesiones/iniciar")
 def iniciar_sesion(rep_id):
-    Reparacion.query.get_or_404(rep_id)
+    ordenes.exigir_abierta(Reparacion.query.get_or_404(rep_id), "el reloj no se pone en marcha")
     abierta = SesionTrabajo.query.filter_by(reparacion_id=rep_id, fin=None).first()
     if abierta:
         return jsonify({"error": "Ya hay una sesión en marcha para esta reparación"}), 400

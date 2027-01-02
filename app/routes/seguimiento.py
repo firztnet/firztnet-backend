@@ -1,7 +1,7 @@
 from urllib.parse import quote
 from datetime import datetime
 from flask import Blueprint, jsonify, request
-from app import db
+from app import db, ordenes
 from app.models import Reparacion, ConfiguracionNegocio, SolicitudServicio
 from app.presupuestos_firmados import ErrorPresupuesto, decidir, version
 from app import limiter
@@ -54,6 +54,16 @@ def _enlace_whatsapp_negocio(telefono, numero_orden):
     return f"https://wa.me/{solo_digitos}?text={mensaje}"
 
 
+def _etiqueta(r):
+    """Lo que lee el cliente."""
+    como = ordenes.resultado(r)
+    if r.estado_actual == "no_reparable" and como == "rechazado":
+        return "Servicio no realizado" if ordenes.tipo(r) == "domicilio" else "Sin reparar · puedes pasar a recogerlo"
+    if r.estado_actual == "entregado" and como in ("sin_arreglo", "rechazado"):
+        return "Devuelto sin reparar"
+    return ETIQUETAS_ESTADO.get(r.estado_actual, r.estado_actual)
+
+
 def _respuesta_seguimiento(reparacion):
     """Solo información no sensible — nada de precios, datos de otros
     clientes, ni nada del negocio en general. Sí incluye el propio
@@ -68,12 +78,13 @@ def _respuesta_seguimiento(reparacion):
         "tipo_trabajo": reparacion.tipo_trabajo or "taller",
         "equipo": reparacion.equipo,
         "estado_actual": reparacion.estado_actual,
-        "estado_label": ETIQUETAS_ESTADO.get(reparacion.estado_actual, reparacion.estado_actual),
+        "estado_label": _etiqueta(reparacion),
+        "resultado": ordenes.resultado(reparacion),
         "fecha_recepcion": (reparacion.fecha_recepcion.isoformat() + "Z") if reparacion.fecha_recepcion else None,
         "fecha_estimada": reparacion.fecha_estimada.isoformat() if reparacion.fecha_estimada else None,
         "fecha_entrega": (reparacion.fecha_entrega.isoformat() + "Z") if reparacion.fecha_entrega else None,
         "fecha_fin_garantia": (reparacion.fecha_fin_garantia.isoformat() + "Z") if reparacion.fecha_fin_garantia else None,
-        "motivo_no_reparable": reparacion.motivo_no_reparable if reparacion.estado_actual == "no_reparable" else None,
+        "motivo_no_reparable": reparacion.motivo_no_reparable if ordenes.resultado(reparacion) == "sin_arreglo" else None,
         "enlace_whatsapp_negocio": _enlace_whatsapp_negocio(negocio.telefono, reparacion.numero_orden),
         "presupuesto": {
             "importe": float(reparacion.presupuesto_importe),

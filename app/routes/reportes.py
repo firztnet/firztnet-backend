@@ -4,7 +4,7 @@ import io
 from datetime import datetime, timedelta
 from sqlalchemy import func
 from flask import Blueprint, jsonify, request, Response
-from app import db
+from app import db, ordenes
 from app.models import MovimientoFinanciero, Reparacion, Cliente, Factura
 from app.horario import hoy_madrid, ahora_madrid, limites_dia_utc, inicio_mes_utc, a_utc, a_madrid
 
@@ -63,12 +63,14 @@ def reporte_mensual():
     query = MovimientoFinanciero.query.filter(MovimientoFinanciero.fecha >= inicio_mes)
     ingresos, gastos = _balance(query)
 
-    entregadas = Reparacion.query.filter(Reparacion.contrato_id.is_(None),
-        Reparacion.fecha_entrega >= inicio_mes, Reparacion.estado_actual.in_(["entregado", "completado"])
-    ).count()
-    no_reparables = Reparacion.query.filter(Reparacion.contrato_id.is_(None),
-        Reparacion.fecha_recepcion >= inicio_mes, Reparacion.estado_actual == "no_reparable"
-    ).count()
+    # Lo que se ha terminado este mes. Un equipo sin reparar cuenta desde que se decide, no al recogerlo.
+    cerradas = [ordenes.resultado(r) for r in Reparacion.query.filter(Reparacion.contrato_id.is_(None), db.or_(
+        db.and_(Reparacion.estado_actual.in_(ordenes.ENTREGADOS), db.func.coalesce(Reparacion.fecha_listo, Reparacion.fecha_entrega) >= inicio_mes,
+                Reparacion.resultado.in_(["sin_arreglo", "rechazado"])),
+        db.and_(Reparacion.estado_actual.in_(ordenes.ENTREGADOS), Reparacion.fecha_entrega >= inicio_mes,
+                db.or_(Reparacion.resultado.is_(None), Reparacion.resultado == "reparado")),
+        db.and_(Reparacion.estado_actual == "no_reparable", db.func.coalesce(Reparacion.fecha_listo, Reparacion.fecha_recepcion) >= inicio_mes)))]
+    entregadas, no_reparables, rechazadas = (cerradas.count(x) for x in ("reparado", "sin_arreglo", "rechazado"))
 
     ticket_medio = (ingresos / entregadas) if entregadas else 0
 
@@ -80,6 +82,7 @@ def reporte_mensual():
             "balance_neto": ingresos - gastos,
             "reparaciones_entregadas": entregadas,
             "reparaciones_no_reparables": no_reparables,
+            "reparaciones_rechazadas": rechazadas,
             "ticket_medio": round(ticket_medio, 2),
         }
     )
@@ -87,29 +90,10 @@ def reporte_mensual():
 
 @reportes_bp.get("/contador")
 def contador_reparaciones():
-    """El contador de reparaciones que pidió Carlos, con desglose por
-    estado. 'Entregadas' incluye tanto 'entregado' (taller) como
-    'completado' (domicilio) — ambos significan que el trabajo ya
-    terminó de verdad, solo que con nombres distintos según el tipo."""
+    """Cuántas hay en curso (incluidas las que esperan a que las recojan) y cómo acabaron las demás:
+    reparadas, sin arreglo o rechazadas por el cliente."""
     # Los meses de los contratos de mantenimiento no cuentan como reparaciones.
-    base = Reparacion.query.filter(Reparacion.contrato_id.is_(None))
-    total = base.count()
-    en_curso = base.filter(
-        ~Reparacion.estado_actual.in_(["entregado", "no_reparable", "completado"])
-    ).count()
-    entregadas = base.filter(
-        Reparacion.estado_actual.in_(["entregado", "completado"])
-    ).count()
-    no_reparables = base.filter(Reparacion.estado_actual == "no_reparable").count()
-
-    return jsonify(
-        {
-            "total": total,
-            "en_curso": en_curso,
-            "entregadas": entregadas,
-            "no_reparables": no_reparables,
-        }
-    )
+    return jsonify(ordenes.recuento(Reparacion.query.filter(Reparacion.contrato_id.is_(None))))
 
 
 @reportes_bp.get("/tendencia")
@@ -236,7 +220,7 @@ def rendimiento_tecnicos():
         query = query.filter(Reparacion.fecha_entrega <= datetime.fromisoformat(hasta))
 
     por_tecnico = {}
-    for rep in query.all():
+    for rep in (x for x in query.all() if ordenes.resultado(x) == "reparado"):
         stats = por_tecnico.setdefault(rep.tecnico, {"tecnico": rep.tecnico, "completados": 0, "suma_horas": 0.0})
         stats["completados"] += 1
         if rep.fecha_recepcion:
@@ -271,7 +255,7 @@ def equipos_abandonados():
     coste_dia = float(negocio.coste_almacenamiento_diario or 1)
 
     reparaciones = Reparacion.query.filter(
-        Reparacion.estado_actual == "listo",
+        Reparacion.estado_actual.in_(["listo", "no_reparable"]), Reparacion.tipo_trabajo != "domicilio",
         Reparacion.fecha_listo.isnot(None),
         Reparacion.fecha_listo <= limite,
     ).order_by(Reparacion.fecha_listo).all()
@@ -283,7 +267,7 @@ def equipos_abandonados():
         nombre = rep.cliente.nombre.split(" ")[0] if rep.cliente else ""
         texto = (
             f"Hola {nombre}, te escribimos de Firztnet sobre tu equipo ({rep.equipo}, orden {rep.numero_orden}), "
-            f"que lleva {dias} días listo para recoger sin que hayamos tenido noticias tuyas. "
+            f"que lleva {dias} días {'listo para recoger' if rep.estado_actual == 'listo' else 'esperando a que lo recojas, sin reparar,'} sin que hayamos tenido noticias tuyas. "
             f"Aplicamos un coste de custodia de {coste_dia:.2f} €/día (acumulado: {coste_acumulado:.2f} €). "
             f"Por favor, ponte en contacto con nosotros para coordinar la recogida."
         )
@@ -304,28 +288,28 @@ def equipos_abandonados():
 
 @reportes_bp.get("/rentabilidad")
 def rentabilidad_por_linea():
-    """Ingresos, coste de piezas (a precio de compra) y margen, agrupado
+    """Ingresos, coste de piezas (a precio de compra), gastos apuntados en la orden y margen, agrupado
     por categoría de servicio (redes, cámaras, impresoras, mantenimiento
     empresas) o 'reparación general' si no tiene categoría."""
-    from app.models import ReparacionRepuesto, MovimientoFinanciero
-
     reparaciones = Reparacion.query.filter(Reparacion.estado_actual.in_(["entregado", "completado"])).all()
 
     grupos = {}
     for rep in reparaciones:
         clave = rep.categoria or "reparacion_general"
-        g = grupos.setdefault(clave, {"categoria": clave, "trabajos": 0, "ingresos": 0.0, "coste_piezas": 0.0})
+        g = grupos.setdefault(clave, {"categoria": clave, "trabajos": 0, "ingresos": 0.0, "coste_piezas": 0.0, "gastos": 0.0})
         g["trabajos"] += 1
         g["ingresos"] += float(sum((m.monto for m in rep.movimientos if m.tipo == "ingreso"), 0))
+        g["gastos"] += float(sum((m.monto for m in rep.movimientos if m.tipo == "gasto"), 0))
         g["coste_piezas"] += sum(float(rr.repuesto.precio_compra or 0) * rr.cantidad for rr in rep.repuestos_usados if rr.repuesto)
 
     resultado = []
     for g in grupos.values():
-        margen = g["ingresos"] - g["coste_piezas"]
+        margen = g["ingresos"] - g["coste_piezas"] - g["gastos"]
         g["margen"] = round(margen, 2)
         g["margen_pct"] = round((margen / g["ingresos"] * 100), 1) if g["ingresos"] > 0 else 0
         g["ingresos"] = round(g["ingresos"], 2)
         g["coste_piezas"] = round(g["coste_piezas"], 2)
+        g["gastos"] = round(g["gastos"], 2)
         resultado.append(g)
 
     resultado.sort(key=lambda g: g["margen"], reverse=True)

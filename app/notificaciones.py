@@ -26,6 +26,8 @@ MENSAJES = {
         "Hola {nombre}, tu equipo ({equipo}) ya está reparado y listo. "
         "Garantía válida hasta el {garantia}. ¡Gracias por confiar en Firztnet!"
     ),
+    "devuelto": "Hola {nombre}, te hemos devuelto tu equipo ({equipo}) sin reparar. Orden: {numero_orden}. ¡Gracias por confiar en Firztnet!",
+    "sin_reparar": "Hola {nombre}, como no seguimos con la reparación, puedes pasar a recoger tu equipo ({equipo}) cuando quieras. Orden: {numero_orden}.",
     "no_reparable": (
         "Hola {nombre}, hemos revisado tu equipo ({equipo}) y lamentablemente no es reparable. "
         "Motivo: {motivo}. Puedes pasar a recogerlo cuando quieras."
@@ -34,6 +36,12 @@ MENSAJES = {
 
 
 def _texto_mensaje(reparacion, tipo):
+    from app.ordenes import resultado
+    como = resultado(reparacion)
+    if tipo == "entrega" and como in ("sin_arreglo", "rechazado"):
+        tipo = "devuelto"
+    elif tipo == "no_reparable" and como == "rechazado":
+        tipo = "sin_reparar"
     return MENSAJES.get(tipo, "Hola {nombre}, tenemos novedades sobre tu equipo.").format(
         nombre=reparacion.cliente.nombre.split(" ")[0] if reparacion.cliente else "",
         equipo=reparacion.equipo,
